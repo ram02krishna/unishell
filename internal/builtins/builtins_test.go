@@ -17,6 +17,7 @@ func TestIsBuiltin(t *testing.T) {
 		{name: "pwd", want: true},
 		{name: "exit", want: true},
 		{name: "export", want: true},
+		{name: "ast", want: true},
 		{name: "ls", want: false},
 		{name: "", want: false},
 	}
@@ -303,6 +304,54 @@ func TestRunExport(t *testing.T) {
 			}
 			if tc.wantErr != "" && !strings.Contains(errBuf.String(), tc.wantErr) {
 				t.Fatalf("stderr = %q, want substring %q", errBuf.String(), tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestRunAST(t *testing.T) {
+	tests := []struct {
+		name       string
+		args       []string
+		wantCode   int
+		wantOutSub string
+		wantErrSub string
+	}{
+		{
+			name:       "prints pipeline AST",
+			args:       []string{`echo "hi $USER" | grep '$x' > out.txt`},
+			wantCode:   0,
+			wantOutSub: "Pipeline (2 stage(s))",
+		},
+		{
+			name:       "missing input prints usage",
+			args:       nil,
+			wantCode:   1,
+			wantErrSub: "usage: ast",
+		},
+		{
+			name:       "syntax error prints line and column",
+			args:       []string{"ls |"},
+			wantCode:   1,
+			wantErrSub: "syntax error at line 1",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			code, handled := Run("ast", tc.args, &State{}, IO{Out: &out, Err: &errBuf})
+			if !handled {
+				t.Fatal("expected ast to be handled as builtin")
+			}
+			if code != tc.wantCode {
+				t.Fatalf("exit code = %d, want %d (stderr=%q)", code, tc.wantCode, errBuf.String())
+			}
+			if tc.wantOutSub != "" && !strings.Contains(out.String(), tc.wantOutSub) {
+				t.Fatalf("stdout = %q, want substring %q", out.String(), tc.wantOutSub)
+			}
+			if tc.wantErrSub != "" && !strings.Contains(errBuf.String(), tc.wantErrSub) {
+				t.Fatalf("stderr = %q, want substring %q", errBuf.String(), tc.wantErrSub)
 			}
 		})
 	}
