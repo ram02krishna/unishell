@@ -411,6 +411,26 @@ func TestParseTableDriven(t *testing.T) {
 			input:   "echo ${}",
 			wantErr: "line 1, column 6",
 		},
+		{
+			name:  "47 stderr to stdout redirection 2>&1",
+			input: "cmd > out.txt 2>&1",
+			check: func(t *testing.T, l *List) {
+				redirs := l.Items[0].Cmd.First.Commands[0].Redirs
+				if len(redirs) != 2 || redirs[0].Op != ">" || redirs[1].Op != "2>&1" {
+					t.Fatalf("unexpected redirs: %#v", redirs)
+				}
+			},
+		},
+		{
+			name:  "48 command substitution in word",
+			input: `echo "dir=$(pwd)"`,
+			check: func(t *testing.T, l *List) {
+				parts := l.Items[0].Cmd.First.Commands[0].Args[1].Parts
+				if len(parts) != 2 || parts[1].Kind != lexer.PartCmdSub || parts[1].Value != "pwd" || !parts[1].Quoted {
+					t.Fatalf("unexpected parts: %#v", parts)
+				}
+			},
+		},
 	}
 
 	if len(tests) < 40 {
