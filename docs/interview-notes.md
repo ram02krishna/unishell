@@ -33,3 +33,21 @@ UniShell starts with a minimal package skeleton matching the full 12-week archit
 
 3. **Why choose a hand-written recursive-descent parser over a parser generator (like goyacc)?**
    Shell command grammar has small, fixed precedence levels (`;`/`&`/newline, `&&`/`||`, `|`, simple commands with prefix/suffix redirections) and context-sensitive lexical rules (quoting, comments, fd redirections). A recursive-descent parser gives full control over error messages with line/column numbers, zero build-time codegen, and clean fuzzing via `testing.F`.
+
+---
+
+## Week 3 — AST Executor, Pipelines, and Builtin IO
+
+### Design & Trade-offs
+`internal/executor` executes `Simple` single-stage commands in the caller goroutine so state-mutating builtins (`cd`, `export`, `exit`) update the active session directly, while multi-stage `Pipeline` nodes allocate `os.Pipe()` pairs and launch one goroutine per stage, returning the last stage's exit code. Each stage owns its incoming read end and outgoing write end: external commands close parent copies immediately after `cmd.Start()` (once the child process inherits them), and builtins close them in `defer` as soon as `Command.Run` returns—preventing hung readers and leaked file descriptors. `builtins.Env` stores session variables behind a `sync.RWMutex` instead of mutating process-global `os.Setenv` during command execution, trading direct global env mutation for zero data races under `go test -race` and isolated `Clone()` environments for `$(...)` command substitutions.
+
+### Interview Questions & Answers
+
+1. **Why must parent/goroutine pipe descriptors be closed immediately after `cmd.Start()` rather than waiting until `cmd.Wait()`?**
+   A pipe reader only receives `EOF` when **all** file descriptors referencing the write end are closed. If the parent goroutine kept the write end open until `cmd.Wait()` on stage 1, stage 2 could never see `EOF` if stage 1 waited on something downstream or if stage 2 finished early and closed its read end—leading to deadlocks or broken-pipe hangs.
+
+2. **Why does `cd` still execute in the shell process while `export` uses `builtins.Env`?**
+   `os/exec.Cmd` accepts an explicit `cmd.Env` slice per child process, so `Env` can stay completely in-memory, mutex-protected, and isolated per command substitution (`Env.Clone()`). In contrast, the OS working directory is per-process, so `cd` must call `os.Chdir` in-process (and external commands inherit the process CWD unless `cmd.Dir` is overridden).
+
+3. **How are `> out.txt 2>&1` and `2>&1 > out.txt` handled differently?**
+   Redirections are applied strictly left-to-right on a stage's `builtins.IO` copy: `> out.txt 2>&1` first redirects `Out` to `out.txt` and then aliases `Err = Out`, sending both streams to the file; `2>&1 > out.txt` first aliases `Err` to the original `Out` (e.g., terminal or pipe) and then redirects `Out` to `out.txt`.
