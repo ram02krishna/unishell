@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ram02krishna/unishell/internal/builtins"
+	"github.com/ram02krishna/unishell/internal/executor"
 )
 
 func TestRunREPL(t *testing.T) {
@@ -44,7 +46,7 @@ func TestRunREPL(t *testing.T) {
 		},
 		{
 			name:         "cd and pwd builtin in session",
-			input:        "cd " + resolvedTmp + "\npwd\n",
+			input:        "cd '" + resolvedTmp + "'\npwd\n",
 			wantExitCode: 0,
 			wantOutSub:   resolvedTmp,
 		},
@@ -66,8 +68,14 @@ func TestRunREPL(t *testing.T) {
 			wantOutSub:   "UNISHELL_REPL_TEST=ok",
 		},
 		{
-			name:         "ast debug builtin preserves quotes and operators",
-			input:        "ast echo \"hello $USER\" | grep '*.go' > out.txt\n",
+			name:         "echo and and-or chain",
+			input:        "echo first && echo second\n",
+			wantExitCode: 0,
+			wantOutSub:   "first\nsecond",
+		},
+		{
+			name:         "ast debug builtin preserves quoted pipeline",
+			input:        "ast 'echo \"hello $USER\" | grep \"*.go\" > out.txt'\n",
 			wantExitCode: 0,
 			wantOutSub:   "Pipeline (2 stage(s))",
 		},
@@ -75,20 +83,18 @@ func TestRunREPL(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Cleanup(func() {
-				_ = os.Chdir(origWD)
-				_ = os.Unsetenv("UNISHELL_REPL_TEST")
-			})
+			t.Cleanup(func() { _ = os.Chdir(origWD) })
 
 			var out, errBuf bytes.Buffer
-			state := &builtins.State{}
-			code := runREPL(strings.NewReader(tc.input), &out, &errBuf, "", state)
+			exec := executor.New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
+			code := runREPL(context.Background(), strings.NewReader(tc.input), &out, &errBuf, "", exec)
 
 			if code != tc.wantExitCode {
 				t.Fatalf("exit code = %d, want %d (out=%q, err=%q)", code, tc.wantExitCode, out.String(), errBuf.String())
 			}
-			if tc.wantOutSub != "" && !strings.Contains(out.String(), tc.wantOutSub) {
-				t.Fatalf("stdout = %q, want substring %q", out.String(), tc.wantOutSub)
+			gotOut := strings.ReplaceAll(out.String(), "\r\n", "\n")
+			if tc.wantOutSub != "" && !strings.Contains(gotOut, tc.wantOutSub) {
+				t.Fatalf("stdout = %q, want substring %q", gotOut, tc.wantOutSub)
 			}
 			if tc.wantErrSub != "" && !strings.Contains(errBuf.String(), tc.wantErrSub) {
 				t.Fatalf("stderr = %q, want substring %q", errBuf.String(), tc.wantErrSub)
