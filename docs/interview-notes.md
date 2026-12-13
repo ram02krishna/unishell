@@ -51,3 +51,21 @@ UniShell starts with a minimal package skeleton matching the full 12-week archit
 
 3. **How are `> out.txt 2>&1` and `2>&1 > out.txt` handled differently?**
    Redirections are applied strictly left-to-right on a stage's `builtins.IO` copy: `> out.txt 2>&1` first redirects `Out` to `out.txt` and then aliases `Err = Out`, sending both streams to the file; `2>&1 > out.txt` first aliases `Err` to the original `Out` (e.g., terminal or pipe) and then redirects `Out` to `out.txt`.
+
+---
+
+## Week 4 — Native Cross-Platform Builtins
+
+### Design & Trade-offs
+All filesystem and text builtins live in `internal/builtins` behind the `Command` interface, reading exclusively from `IO.In` and writing to `IO.Out` / `IO.Err`. Paths are normalized with `filepath.ToSlash`, line endings are normalized from `\r\n` to `\n`, and `Env.Dialect()` explicitly switches flag parsing between GNU (`bash`/Linux) and BSD (`mac`/macOS) for divergent flags (`ls -G` vs `--color`, `sed -i` suffix requirements, `stat -f` vs `-c`, `date -v` vs `-d`, `find` path requirements, negative `head -n -K`, and `xargs -r`). Implementing these in pure Go rather than shelling out to host binaries adds upfront code, but guarantees identical exit codes, regex syntax (`regexp`), and pipeline behavior across Linux, macOS, and Windows.
+
+### Interview Questions & Answers
+
+1. **Why handle GNU vs BSD flag differences inside `internal/builtins` rather than silently accepting every flag everywhere?**
+   Real GNU and BSD userlands disagree on key flags (`sed -i 's/a/b/'` vs `sed -i '' 's/a/b/'`, `stat -c` vs `stat -f`, `date -d` vs `date -v`, `head -n -1`, `find -name` without a path, `xargs -r`). Switching behavior explicitly via `Env.Dialect()` surfaces realistic portability bugs early and prepares the commands for Week 5's dialect layer.
+
+2. **How does `tail -f` avoid leaking goroutines or hanging tests?**
+   `tail -f` polls file size growth on a short ticker inside a `select` loop listening on `ctx.Done()`. When the caller cancels the `context.Context` (e.g., Ctrl-C or test timeout), `followTail` stops its ticker, closes any open handle, and returns `0` cleanly.
+
+3. **How does `xargs` invoke builtins in-process without creating a circular dependency with `internal/executor`?**
+   `internal/executor` already imports `internal/builtins`, so `internal/builtins` cannot import `internal/executor`. Instead, `xargsCommand` holds a pointer to `*Registry`: it resolves builtins directly via `reg.Lookup` (running them with `IO.Out`/`IO.Err`) and falls back to `exec.CommandContext` with `env.Environ()` for external binaries.
