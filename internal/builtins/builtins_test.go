@@ -22,7 +22,10 @@ func TestRegistryLookup(t *testing.T) {
 		{name: "export", want: true},
 		{name: "ast", want: true},
 		{name: "echo", want: true},
-		{name: "ls", want: false},
+		{name: "ls", want: true},
+		{name: "grep", want: true},
+		{name: "xargs", want: true},
+		{name: "nonexistent-builtin", want: false},
 		{name: "", want: false},
 	}
 
@@ -67,7 +70,7 @@ func TestRunPWD(t *testing.T) {
 			name:     "prints working directory",
 			args:     nil,
 			wantCode: 0,
-			wantOut:  resolvedTmp,
+			wantOut:  filepath.ToSlash(resolvedTmp),
 		},
 		{
 			name:     "rejects extra arguments",
@@ -372,6 +375,7 @@ func TestRunEcho(t *testing.T) {
 		{name: "no args", args: nil, want: "\n"},
 		{name: "single arg", args: []string{"hello"}, want: "hello\n"},
 		{name: "multiple args", args: []string{"hello", "world", "123"}, want: "hello world 123\n"},
+		{name: "suppress newline with -n", args: []string{"-n", "hello", "world"}, want: "hello world"},
 	}
 
 	for _, tc := range tests {
