@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +15,13 @@ import (
 	"unicode"
 
 	"github.com/ram02krishna/unishell/internal/parser"
+)
+
+// Dialect constants controlling GNU (Linux) vs BSD (macOS) builtin flag semantics.
+const (
+	DialectAuto = "auto"
+	DialectGNU  = "gnu"
+	DialectBSD  = "bsd"
 )
 
 // IO holds the input, output, and error streams used by builtins.
@@ -55,6 +63,7 @@ type Env struct {
 	lastExitCode  int
 	exitRequested bool
 	exitCode      int
+	dialect       string
 }
 
 // NewEnv creates an Env initialized with a copy of initial variables.
@@ -63,7 +72,7 @@ func NewEnv(initial map[string]string) *Env {
 	for k, v := range initial {
 		vars[k] = v
 	}
-	return &Env{vars: vars}
+	return &Env{vars: vars, dialect: DialectAuto}
 }
 
 // NewEnvFromOS creates an Env populated from os.Environ().
@@ -75,10 +84,10 @@ func NewEnvFromOS() *Env {
 			vars[k] = v
 		}
 	}
-	return &Env{vars: vars}
+	return &Env{vars: vars, dialect: DialectAuto}
 }
 
-// Clone returns an independent copy of the environment variables and last exit code.
+// Clone returns an independent copy of the environment variables, dialect, and last exit code.
 func (e *Env) Clone() *Env {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -90,7 +99,47 @@ func (e *Env) Clone() *Env {
 	return &Env{
 		vars:         vars,
 		lastExitCode: e.lastExitCode,
+		dialect:      e.dialect,
 	}
+}
+
+// SetDialect sets the flag-behavior dialect (DialectAuto, DialectGNU, or DialectBSD).
+func (e *Env) SetDialect(d string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch strings.ToLower(d) {
+	case DialectBSD, "mac":
+		e.dialect = DialectBSD
+	case DialectGNU, "bash", "linux":
+		e.dialect = DialectGNU
+	default:
+		e.dialect = DialectAuto
+	}
+}
+
+// Dialect returns the resolved flag dialect (DialectGNU or DialectBSD).
+func (e *Env) Dialect() string {
+	if e == nil {
+		if runtime.GOOS == "darwin" {
+			return DialectBSD
+		}
+		return DialectGNU
+	}
+	e.mu.RLock()
+	d := e.dialect
+	e.mu.RUnlock()
+	if d == "" || d == DialectAuto {
+		if runtime.GOOS == "darwin" {
+			return DialectBSD
+		}
+		return DialectGNU
+	}
+	return d
+}
+
+// IsBSD reports whether the effective flag dialect is BSD (macOS).
+func (e *Env) IsBSD() bool {
+	return e.Dialect() == DialectBSD
 }
 
 // Get returns the value of key and whether it is set.
@@ -172,7 +221,7 @@ func NewRegistry() *Registry {
 	}
 }
 
-// NewDefaultRegistry returns a Registry populated with all core builtins.
+// NewDefaultRegistry returns a Registry populated with all native UniShell builtins.
 func NewDefaultRegistry() *Registry {
 	r := NewRegistry()
 	r.Register(cdCommand{})
@@ -181,6 +230,29 @@ func NewDefaultRegistry() *Registry {
 	r.Register(exportCommand{})
 	r.Register(astCommand{})
 	r.Register(echoCommand{})
+
+	// Filesystem builtins (Week 4).
+	r.Register(lsCommand{})
+	r.Register(catCommand{})
+	r.Register(cpCommand{})
+	r.Register(mvCommand{})
+	r.Register(rmCommand{})
+	r.Register(mkdirCommand{})
+	r.Register(touchCommand{})
+	r.Register(statCommand{})
+
+	// Text and utility builtins (Week 4).
+	r.Register(headCommand{})
+	r.Register(tailCommand{})
+	r.Register(wcCommand{})
+	r.Register(grepCommand{})
+	r.Register(findCommand{})
+	r.Register(sortCommand{})
+	r.Register(uniqCommand{})
+	r.Register(dateCommand{})
+	r.Register(sedCommand{})
+	r.Register(xargsCommand{reg: r})
+
 	return r
 }
 
@@ -219,8 +291,14 @@ func (cdCommand) Name() string { return "cd" }
 // Each OS process has its own process-local current working directory; if cd ran
 // in a child process, chdir would only affect that child, which immediately exits
 // and leaves the parent shell's working directory unchanged.
+// Unsupported flags: -L, -P, -e, -@.
 func (cdCommand) Run(_ context.Context, env *Env, inv Invocation, streams IO) int {
 	streams = streams.Normalize()
+	if wantsHelp(inv.Args) {
+		printHelp(streams.Out, "cd [dir]", "Change the shell working directory (defaults to HOME).",
+			nil, []string{"-L", "-P", "-e", "-@"})
+		return 0
+	}
 	if len(inv.Args) > 1 {
 		fmt.Fprintln(streams.Err, "cd: too many arguments")
 		return 1
@@ -257,8 +335,14 @@ type pwdCommand struct{}
 
 func (pwdCommand) Name() string { return "pwd" }
 
+// Unsupported flags: -L, -P.
 func (pwdCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) int {
 	streams = streams.Normalize()
+	if wantsHelp(inv.Args) {
+		printHelp(streams.Out, "pwd", "Print the current working directory using forward slashes.",
+			nil, []string{"-L", "-P"})
+		return 0
+	}
 	if len(inv.Args) > 0 {
 		fmt.Fprintln(streams.Err, "pwd: too many arguments")
 		return 1
@@ -268,7 +352,7 @@ func (pwdCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) int
 		fmt.Fprintf(streams.Err, "pwd: %v\n", err)
 		return 1
 	}
-	fmt.Fprintln(streams.Out, wd)
+	fmt.Fprintln(streams.Out, toSlash(wd))
 	return 0
 }
 
@@ -276,8 +360,13 @@ type exitCommand struct{}
 
 func (exitCommand) Name() string { return "exit" }
 
+// Unsupported flags: none.
 func (exitCommand) Run(_ context.Context, env *Env, inv Invocation, streams IO) int {
 	streams = streams.Normalize()
+	if wantsHelp(inv.Args) {
+		printHelp(streams.Out, "exit [code]", "Exit the shell with code (defaults to last exit code).", nil, nil)
+		return 0
+	}
 	if len(inv.Args) > 1 {
 		fmt.Fprintln(streams.Err, "exit: too many arguments")
 		return 1
@@ -310,8 +399,14 @@ type exportCommand struct{}
 
 func (exportCommand) Name() string { return "export" }
 
+// Unsupported flags: -f, -n, -p.
 func (exportCommand) Run(_ context.Context, env *Env, inv Invocation, streams IO) int {
 	streams = streams.Normalize()
+	if wantsHelp(inv.Args) {
+		printHelp(streams.Out, "export [KEY=VALUE ...]", "Set or list shell environment variables.",
+			nil, []string{"-f", "-n", "-p"})
+		return 0
+	}
 	if env == nil {
 		env = NewEnv(nil)
 	}
@@ -344,6 +439,10 @@ func (astCommand) Name() string { return "ast" }
 
 func (astCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) int {
 	streams = streams.Normalize()
+	if wantsHelp(inv.Args) {
+		printHelp(streams.Out, "ast <shell-input>", "Parse shell input and print the AST tree.", nil, nil)
+		return 0
+	}
 	snippet := strings.TrimSpace(strings.Join(inv.Args, " "))
 	if snippet == "" {
 		fmt.Fprintln(streams.Err, "usage: ast <shell-input>")
@@ -364,9 +463,28 @@ type echoCommand struct{}
 
 func (echoCommand) Name() string { return "echo" }
 
+// Unsupported flags: -e, -E (backslashes are not interpreted by echo).
 func (echoCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) int {
 	streams = streams.Normalize()
-	fmt.Fprintln(streams.Out, strings.Join(inv.Args, " "))
+	if wantsHelp(inv.Args) {
+		printHelp(streams.Out, "echo [-n] [text ...]", "Write arguments to standard output.",
+			[]string{"-n  do not output the trailing newline"}, []string{"-e", "-E"})
+		return 0
+	}
+
+	noNewline := false
+	args := inv.Args
+	if len(args) > 0 && args[0] == "-n" {
+		noNewline = true
+		args = args[1:]
+	}
+
+	out := strings.Join(args, " ")
+	if noNewline {
+		fmt.Fprint(streams.Out, out)
+	} else {
+		fmt.Fprintln(streams.Out, out)
+	}
 	return 0
 }
 
