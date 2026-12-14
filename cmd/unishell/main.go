@@ -8,15 +8,27 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/ram02krishna/unishell/internal/builtins"
 	"github.com/ram02krishna/unishell/internal/executor"
+	"github.com/ram02krishna/unishell/internal/translate"
 )
 
 const defaultPrompt = "unishell> "
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--explain" {
+		out, err := translate.Explain(os.Args[2:], runtime.GOOS)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		fmt.Print(out)
+		os.Exit(0)
+	}
+
 	exec := executor.New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
 	code := runREPL(context.Background(), os.Stdin, os.Stdout, os.Stderr, defaultPrompt, exec)
 	os.Exit(code)

@@ -103,18 +103,36 @@ func (e *Env) Clone() *Env {
 	}
 }
 
-// SetDialect sets the flag-behavior dialect (DialectAuto, DialectGNU, or DialectBSD).
+// SetDialect sets the active dialect mode (auto, bash, mac, cmd, or powershell).
 func (e *Env) SetDialect(d string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	switch strings.ToLower(d) {
-	case DialectBSD, "mac":
-		e.dialect = DialectBSD
+	switch strings.ToLower(strings.TrimSpace(d)) {
+	case DialectBSD, "mac", "macos", "darwin", "zsh":
+		e.dialect = "mac"
 	case DialectGNU, "bash", "linux":
-		e.dialect = DialectGNU
+		e.dialect = "bash"
+	case "cmd", "windows":
+		e.dialect = "cmd"
+	case "powershell", "ps", "pwsh":
+		e.dialect = "powershell"
 	default:
 		e.dialect = DialectAuto
 	}
+}
+
+// RawDialect returns the configured dialect mode (auto, bash, mac, cmd, or powershell).
+func (e *Env) RawDialect() string {
+	if e == nil {
+		return DialectAuto
+	}
+	e.mu.RLock()
+	d := e.dialect
+	e.mu.RUnlock()
+	if d == "" {
+		return DialectAuto
+	}
+	return d
 }
 
 // Dialect returns the resolved flag dialect (DialectGNU or DialectBSD).
@@ -134,7 +152,10 @@ func (e *Env) Dialect() string {
 		}
 		return DialectGNU
 	}
-	return d
+	if d == "mac" || d == DialectBSD {
+		return DialectBSD
+	}
+	return DialectGNU
 }
 
 // IsBSD reports whether the effective flag dialect is BSD (macOS).
@@ -230,6 +251,8 @@ func NewDefaultRegistry() *Registry {
 	r.Register(exportCommand{})
 	r.Register(astCommand{})
 	r.Register(echoCommand{})
+	r.Register(clearCommand{})
+	r.Register(dialectCommand{})
 
 	// Filesystem builtins (Week 4).
 	r.Register(lsCommand{})
@@ -486,6 +509,51 @@ func (echoCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) in
 		fmt.Fprintln(streams.Out, out)
 	}
 	return 0
+}
+
+type clearCommand struct{}
+
+func (clearCommand) Name() string { return "clear" }
+
+func (clearCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) int {
+	streams = streams.Normalize()
+	if wantsHelp(inv.Args) {
+		printHelp(streams.Out, "clear", "Clear the terminal screen.", nil, nil)
+		return 0
+	}
+	fmt.Fprint(streams.Out, "\033[2J\033[H")
+	return 0
+}
+
+type dialectCommand struct{}
+
+func (dialectCommand) Name() string { return "dialect" }
+
+func (dialectCommand) Run(_ context.Context, env *Env, inv Invocation, streams IO) int {
+	streams = streams.Normalize()
+	if wantsHelp(inv.Args) {
+		printHelp(streams.Out, "dialect [bash|mac|cmd|powershell|auto]",
+			"Show or set the active command dialect mode.", nil, nil)
+		return 0
+	}
+	if len(inv.Args) == 0 {
+		fmt.Fprintf(streams.Out, "dialect: %s\n", env.RawDialect())
+		return 0
+	}
+	if len(inv.Args) > 1 {
+		fmt.Fprintln(streams.Err, "dialect: too many arguments")
+		return 2
+	}
+	arg := strings.ToLower(strings.TrimSpace(inv.Args[0]))
+	switch arg {
+	case "bash", "mac", "cmd", "powershell", "auto":
+		env.SetDialect(arg)
+		fmt.Fprintf(streams.Out, "dialect: %s\n", env.RawDialect())
+		return 0
+	default:
+		fmt.Fprintf(streams.Err, "dialect: unknown dialect %q (expected bash, mac, cmd, powershell, or auto)\n", inv.Args[0])
+		return 2
+	}
 }
 
 func isValidEnvKey(key string) bool {
