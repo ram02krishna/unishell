@@ -1,0 +1,8 @@
+Input:      Get-ChildItem -Recurse -Force src
+Dialect:    powershell
+Canonical:  ls -R -a src
+Equivalents:
+  bash:       ls -R -a src
+  mac:        ls -R -a src
+  cmd:        dir /a /s src
+  powershell: Get-ChildItem -Recurse -Force src
