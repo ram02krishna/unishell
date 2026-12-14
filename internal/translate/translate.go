@@ -4,6 +4,7 @@ package translate
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/ram02krishna/unishell/internal/builtins"
@@ -125,6 +126,27 @@ func translateCmd(rawCmd string, args []string) (builtins.Invocation, error) {
 	}
 }
 
+func isCmdFlag(a string) bool {
+	if !strings.HasPrefix(a, "/") || len(a) <= 1 {
+		return false
+	}
+	low := strings.ToLower(a)
+	if strings.HasPrefix(low, "/c:") || strings.HasPrefix(low, "/a:") || strings.HasPrefix(low, "/-") {
+		return true
+	}
+	// Multi-segment /foo/bar arguments are POSIX paths, not cmd flags.
+	if strings.ContainsRune(a[1:], '/') {
+		return false
+	}
+	// Single-segment /dir existing on disk (e.g. /tmp) is a POSIX path.
+	if len(a) > 2 {
+		if _, err := os.Stat(a); err == nil {
+			return false
+		}
+	}
+	return true
+}
+
 func cmdDir(args []string) (builtins.Invocation, error) {
 	flags := map[string]string{}
 	var outFlags []string
@@ -133,7 +155,7 @@ func cmdDir(args []string) (builtins.Invocation, error) {
 
 	for _, a := range args {
 		low := strings.ToLower(a)
-		if strings.HasPrefix(low, "/") && len(low) > 1 {
+		if isCmdFlag(a) {
 			switch {
 			case low == "/w" || low == "/b":
 				flags["wide"] = "true"
@@ -169,7 +191,7 @@ func cmdDir(args []string) (builtins.Invocation, error) {
 func cmdNoFlags(cmdName, canonical string, args []string) (builtins.Invocation, error) {
 	var pos []string
 	for _, a := range args {
-		if strings.HasPrefix(a, "/") && len(a) > 1 {
+		if isCmdFlag(a) {
 			return builtins.Invocation{}, fmt.Errorf("cmd %s: unknown flag %q", cmdName, a)
 		}
 		pos = append(pos, a)
@@ -182,7 +204,7 @@ func cmdCopy(args []string) (builtins.Invocation, error) {
 	var pos []string
 	for _, a := range args {
 		low := strings.ToLower(a)
-		if strings.HasPrefix(low, "/") && len(low) > 1 {
+		if isCmdFlag(a) {
 			switch low {
 			case "/y", "/v", "/-y":
 				flags[strings.TrimPrefix(low, "/")] = "true"
@@ -201,7 +223,7 @@ func cmdMove(args []string) (builtins.Invocation, error) {
 	var pos []string
 	for _, a := range args {
 		low := strings.ToLower(a)
-		if strings.HasPrefix(low, "/") && len(low) > 1 {
+		if isCmdFlag(a) {
 			switch low {
 			case "/y", "/-y":
 				flags[strings.TrimPrefix(low, "/")] = "true"
@@ -223,7 +245,7 @@ func cmdDel(rawCmd string, args []string) (builtins.Invocation, error) {
 
 	for _, a := range args {
 		low := strings.ToLower(a)
-		if strings.HasPrefix(low, "/") && len(low) > 1 {
+		if isCmdFlag(a) {
 			switch low {
 			case "/s":
 				if !seenR {
@@ -250,7 +272,7 @@ func cmdDel(rawCmd string, args []string) (builtins.Invocation, error) {
 func cmdMkdir(args []string) (builtins.Invocation, error) {
 	var pos []string
 	for _, a := range args {
-		if strings.HasPrefix(a, "/") && len(a) > 1 {
+		if isCmdFlag(a) {
 			return builtins.Invocation{}, fmt.Errorf("cmd md: unknown flag %q", a)
 		}
 		pos = append(pos, a)
@@ -271,7 +293,7 @@ func cmdFindstr(args []string) (builtins.Invocation, error) {
 
 	for _, a := range args {
 		low := strings.ToLower(a)
-		if strings.HasPrefix(low, "/") && len(low) > 1 {
+		if isCmdFlag(a) {
 			switch {
 			case low == "/i":
 				if !seenI {

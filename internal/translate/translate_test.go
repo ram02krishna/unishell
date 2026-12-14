@@ -23,6 +23,7 @@ func TestTranslateAllMappingsAndErrors(t *testing.T) {
 		{name: "bash ls passthrough", dialect: dialect.Bash, args: []string{"ls", "-la"}, wantCmd: "ls", wantArgs: []string{"-la"}},
 		{name: "cmd dir /w /a", dialect: dialect.Cmd, args: []string{"dir", "/w", "/a"}, wantCmd: "ls", wantArgs: []string{"-a"}},
 		{name: "cmd dir /s /a src", dialect: dialect.Cmd, args: []string{"dir", "/s", "/a", "src"}, wantCmd: "ls", wantArgs: []string{"-R", "-a", "src"}},
+		{name: "cmd dir unix path preserved", dialect: dialect.Cmd, args: []string{"dir", "/w", "/tmp/work/001"}, wantCmd: "ls", wantArgs: []string{"/tmp/work/001"}},
 		{name: "cmd dir unknown flag", dialect: dialect.Cmd, args: []string{"dir", "/z"}, wantErr: "unknown flag"},
 		{name: "ps Get-ChildItem -Recurse -Force", dialect: dialect.PowerShell, args: []string{"Get-ChildItem", "-Recurse", "-Force"}, wantCmd: "ls", wantArgs: []string{"-R", "-a"}},
 		{name: "ps Get-ChildItem unknown flag", dialect: dialect.PowerShell, args: []string{"Get-ChildItem", "-Bogus"}, wantErr: "unknown flag"},
@@ -61,6 +62,7 @@ func TestTranslateAllMappingsAndErrors(t *testing.T) {
 
 		// grep / findstr / Select-String
 		{name: "cmd findstr /i /n /v /s", dialect: dialect.Cmd, args: []string{"findstr", "/i", "/n", "/v", "/s", "err", "logs"}, wantCmd: "grep", wantArgs: []string{"-i", "-n", "-v", "-r", "err", "logs"}},
+		{name: "cmd findstr unix path preserved", dialect: dialect.Cmd, args: []string{"findstr", "/i", "err", "/var/log/app.log"}, wantCmd: "grep", wantArgs: []string{"-i", "err", "/var/log/app.log"}},
 		{name: "cmd findstr unknown flag", dialect: dialect.Cmd, args: []string{"findstr", "/q", "err"}, wantErr: "unknown flag"},
 		{name: "ps Select-String default case-insensitive", dialect: dialect.PowerShell, args: []string{"Select-String", "-Pattern", "err", "-Path", "a.log"}, wantCmd: "grep", wantArgs: []string{"-i", "err", "a.log"}},
 		{name: "ps Select-String -CaseSensitive -NotMatch", dialect: dialect.PowerShell, args: []string{"Select-String", "-CaseSensitive", "-NotMatch", "err", "a.log"}, wantCmd: "grep", wantArgs: []string{"-v", "err", "a.log"}},
