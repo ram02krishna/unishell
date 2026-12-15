@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -370,6 +372,91 @@ func TestExecuteCrossDialectEquivalence(t *testing.T) {
 			if !strings.Contains(macErr.String(), "macOS only") {
 				t.Fatalf("expected 'macOS only' error, got %q", macErr.String())
 			}
+		}
+	})
+}
+
+func spawnReadyHelper(t *testing.T) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(helperBinPath, "ready-sleep")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("Start helper: %v", err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || !strings.Contains(line, "ready") {
+		t.Fatalf("helper did not signal ready: line=%q err=%v", line, err)
+	}
+	return cmd
+}
+
+func TestExecuteCrossDialectProcessCommands(t *testing.T) {
+	t.Run("ps works across all four dialects on spawned helper", func(t *testing.T) {
+		procCmd := spawnReadyHelper(t)
+		pidStr := strconv.Itoa(procCmd.Process.Pid)
+
+		cases := []struct {
+			name    string
+			dialect string
+			script  string
+		}{
+			{name: "bash", dialect: "bash", script: "ps helper"},
+			{name: "mac", dialect: "mac", script: "ps aux helper"},
+			{name: "cmd", dialect: "cmd", script: "tasklist /fi helper"},
+			{name: "powershell", dialect: "powershell", script: "Get-Process -Name helper"},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				ex := New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
+				ex.Env.SetDialect(tc.dialect)
+				var out, errBuf bytes.Buffer
+				code, err := ex.Eval(context.Background(), tc.script, builtins.IO{Out: &out, Err: &errBuf})
+				if err != nil || code != 0 {
+					t.Fatalf("%s failed: code=%d err=%v stderr=%q", tc.name, code, err, errBuf.String())
+				}
+				if !strings.Contains(out.String(), pidStr) || !strings.Contains(out.String(), "helper") {
+					t.Fatalf("%s output missing pid %s:\n%s", tc.name, pidStr, out.String())
+				}
+			})
+		}
+	})
+
+	t.Run("kill works across all four dialects on spawned helper", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			dialect string
+			makeCmd func(pid string) string
+		}{
+			{name: "bash", dialect: "bash", makeCmd: func(pid string) string { return "kill " + pid }},
+			{name: "mac", dialect: "mac", makeCmd: func(pid string) string { return "kill -TERM " + pid }},
+			{name: "cmd", dialect: "cmd", makeCmd: func(pid string) string { return "taskkill /pid " + pid + " /f" }},
+			{name: "powershell", dialect: "powershell", makeCmd: func(pid string) string { return "Stop-Process -Id " + pid + " -Force" }},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				procCmd := spawnReadyHelper(t)
+				pidStr := strconv.Itoa(procCmd.Process.Pid)
+
+				ex := New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
+				ex.Env.SetDialect(tc.dialect)
+				var out, errBuf bytes.Buffer
+				code, err := ex.Eval(context.Background(), tc.makeCmd(pidStr), builtins.IO{Out: &out, Err: &errBuf})
+				if err != nil || code != 0 {
+					t.Fatalf("%s kill failed: code=%d err=%v stderr=%q", tc.name, code, err, errBuf.String())
+				}
+				_ = procCmd.Wait()
+			})
 		}
 	})
 }
