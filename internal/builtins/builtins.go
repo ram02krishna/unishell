@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/ram02krishna/unishell/internal/parser"
 )
 
 // IO holds the input, output, and error streams used by builtins.
@@ -30,7 +32,7 @@ type State struct {
 // IsBuiltin reports whether name corresponds to a registered Week 1 builtin.
 func IsBuiltin(name string) bool {
 	switch name {
-	case "cd", "pwd", "exit", "export":
+	case "cd", "pwd", "exit", "export", "ast":
 		return true
 	default:
 		return false
@@ -54,6 +56,8 @@ func Run(name string, args []string, state *State, streams IO) (int, bool) {
 		return runExit(args, state, streams), true
 	case "export":
 		return runExport(args, streams), true
+	case "ast":
+		return runAST(args, streams), true
 	default:
 		return 0, false
 	}
@@ -183,4 +187,21 @@ func isValidEnvKey(key string) bool {
 		}
 	}
 	return true
+}
+
+func runAST(args []string, streams IO) int {
+	snippet := strings.TrimSpace(strings.Join(args, " "))
+	if snippet == "" {
+		fmt.Fprintln(streams.Err, "usage: ast <shell-input>")
+		return 1
+	}
+
+	tree, err := parser.Parse(snippet)
+	if err != nil {
+		fmt.Fprintf(streams.Err, "ast: %v\n", err)
+		return 1
+	}
+
+	fmt.Fprint(streams.Out, parser.Format(tree))
+	return 0
 }

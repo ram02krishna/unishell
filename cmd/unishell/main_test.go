@@ -65,6 +65,12 @@ func TestRunREPL(t *testing.T) {
 			wantExitCode: 0,
 			wantOutSub:   "UNISHELL_REPL_TEST=ok",
 		},
+		{
+			name:         "ast debug builtin preserves quotes and operators",
+			input:        "ast echo \"hello $USER\" | grep '*.go' > out.txt\n",
+			wantExitCode: 0,
+			wantOutSub:   "Pipeline (2 stage(s))",
+		},
 	}
 
 	for _, tc := range tests {
