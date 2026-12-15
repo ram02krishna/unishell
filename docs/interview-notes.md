@@ -15,3 +15,21 @@ UniShell starts with a minimal package skeleton matching the full 12-week archit
 
 3. **How does `os/exec` report non-zero exit codes from child processes, and why is distinguishing `*exec.ExitError` important?**
    When an external command runs and exits with a non-zero status (e.g., `git status` outside a repo), `cmd.Run()` returns an `*exec.ExitError` whose `ExitCode()` gives the exact child exit status to store in `$?`. Other errors—such as `exec.ErrNotFound` when a binary does not exist—mean the process never started, so the shell prints an error message and sets a non-zero status (e.g., `127`) instead of crashing.
+
+---
+
+## Week 2 — Lexer and Parser
+
+### Design & Trade-offs
+`internal/lexer` represents each `TokenWord` as a slice of typed `WordPart` segments (`PartLiteral`, `PartSingleQuoted`, `PartDoubleQuoted`, `PartEscaped`, `PartVar`) instead of flattening tokens into plain strings. Flattening early would destroy the distinction between `echo '*.go'`, `echo "*.go"`, `echo \*`, and `echo *.go`, making Week 3's executor unable to suppress variable expansion inside single quotes or glob expansion inside double quotes and escapes. `internal/parser` uses a hand-written recursive-descent parser matching POSIX precedence (`List` -> `AndOr` -> `Pipeline` -> `Simple`), which keeps syntax error reporting with exact line/column coordinates simple and avoids code-generation dependencies.
+
+### Interview Questions & Answers
+
+1. **Why does `TokenWord` store structured `WordPart` segments instead of a single `string`?**
+   A single shell argument can mix quoting modes, such as `pre"mid $VAR"'$NO'*.go`. Storing typed `WordPart` segments lets the parser keep globs unexpanded and lets the executor apply POSIX rules accurately per segment: no expansion in single quotes, variable expansion without globbing in double quotes, and glob expansion only on unquoted, unescaped literals.
+
+2. **How are operator tokens like `2>` or `#` comments disambiguated from ordinary words?**
+   `2>` is recognized as `TokenRedirErr` only when `2>` starts at a token boundary (e.g., `cmd 2>err.log`), whereas `echo2>out.log` lexes `echo2` as a `TokenWord` followed by `TokenRedirOut` (`>`), and `cmd 2 > out` lexes `2` as an argument. Similarly, `#` starts a comment only at the start of a token, so `foo#bar` and `"#tag"` remain literal text.
+
+3. **Why choose a hand-written recursive-descent parser over a parser generator (like goyacc)?**
+   Shell command grammar has small, fixed precedence levels (`;`/`&`/newline, `&&`/`||`, `|`, simple commands with prefix/suffix redirections) and context-sensitive lexical rules (quoting, comments, fd redirections). A recursive-descent parser gives full control over error messages with line/column numbers, zero build-time codegen, and clean fuzzing via `testing.F`.
