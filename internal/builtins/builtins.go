@@ -276,6 +276,17 @@ func NewDefaultRegistry() *Registry {
 	r.Register(sedCommand{})
 	r.Register(xargsCommand{reg: r})
 
+	// System, process, and network builtins (Week 6).
+	r.Register(psCommand{})
+	r.Register(killCommand{})
+	r.Register(dfCommand{})
+	r.Register(duCommand{})
+	r.Register(uptimeCommand{})
+	r.Register(whoamiCommand{})
+	r.Register(hostnameCommand{})
+	r.Register(envCommand{})
+	r.Register(netinfoCommand{})
+
 	return r
 }
 
