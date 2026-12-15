@@ -10,23 +10,20 @@ Switching between Linux, macOS, and Windows shouldn't mean memorizing four sets 
 - Native Go builtins (`ls`, `cat`, `cp`, `mv`, `rm`, `grep`, `find`, `ps`, `kill`, and more) with deterministic output on every OS
 - Explicit handling of macOS BSD userland differences and macOS-only commands (see [docs/macos-commands.md](docs/macos-commands.md))
 
-## Current Status (Week 5 — Four-Dialect Layer & `explain` MVP)
+## Current Status (Week 6 — Process, Disk & Network Commands)
 
 Implemented:
 - Project layout (`cmd/unishell` and `internal/{lexer,parser,dialect,translate,executor,builtins,proc,pty,jobs,repl,plugin}`)
-- Bash-style lexer (`internal/lexer`) and recursive-descent parser (`internal/parser`) with `FuzzParse`
-- AST executor (`internal/executor`) running concurrent `os.Pipe` pipelines, redirections (`>`, `>>`, `<`, `2>`, `2>&1`), and expansions (`$VAR`, `~`, `filepath.Glob`, `$(...)`)
-- Native Go builtins (`internal/builtins`) with `--help`, normalized forward-slash output, line-ending normalization, and GNU vs BSD dialect flag switching
-- Four-dialect detection & translation (`internal/dialect`, `internal/translate`):
-  - `bash` (Linux/GNU), `mac` (macOS/BSD), `cmd` (`dir`, `type`, `copy`, `move`, `del`, `md`, `findstr`, `cd` no-arg, `echo`, `cls`), and `powershell` (`Get-ChildItem`, `Get-Content`, `Copy-Item`, `Move-Item`, `Remove-Item`, `New-Item -ItemType Directory`, `Select-String`, `Get-Location`, `Write-Output`, `Clear-Host`)
-  - Override via `dialect bash|mac|cmd|powershell|auto`
-  - `explain <command>` builtin and `unishell --explain <command>` CLI flag showing canonical invocation and all four dialects
-  - macOS-only command layer (`internal/dialect/mac`) running natively on macOS, mapping to Linux/Windows equivalents with a one-line note, or failing with `"macOS only"` when no equivalent exists
+- Bash-style lexer (`internal/lexer`), recursive-descent parser (`internal/parser`) with `FuzzParse`, and AST executor (`internal/executor`)
+- Four-dialect detection & translation (`internal/dialect`, `internal/translate`, `internal/dialect/mac`, `explain` mode)
+- Native Go builtins (`internal/builtins`) including filesystem/text commands (`ls`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `touch`, `head`, `tail`, `wc`, `grep`, `find`, `sort`, `uniq`, `stat`, `date`, `sed`, `xargs`, `echo`, `clear`, `dialect`, `ast`) and system/process/network commands (`ps`, `kill`, `df`, `du`, `uptime`, `whoami`, `hostname`, `env`, `netinfo`)
+- OS-isolated process/system layer (`internal/proc` with `proc_linux.go`, `proc_darwin.go`, `proc_windows.go`) powered by `github.com/shirou/gopsutil/v4`
+- Cross-dialect mappings for `tasklist`, `taskkill`, `ipconfig`, `set`, `Get-Process`, `Stop-Process`, `Get-NetIPConfiguration`, `Get-PSDrive`, `ifconfig`, `ip addr`, `ps aux`, and macOS system utilities
 - Cross-platform GitHub Actions CI matrix (`ubuntu-latest` with `-race`, `macos-latest`, `windows-latest`)
 
 ## Planned Features
 
-- **Week 6**: Process & network builtins (`ps`, `kill`, `df`, `du`, `uptime`, `whoami`, `hostname`, `env`, `netinfo`) and `internal/proc` (`gopsutil`)
+- **Week 7**: Job control (`jobs`, `fg`, `bg`, `&`), Unix process groups/signals, Windows Job Objects, and cross-platform PTY (`internal/pty`)
 - **Week 6–12**: System/process commands (`ps`, `kill`), job control & PTY, interactive line editor (`v0.2.0`), scripting (`~/.unishrc`), out-of-process plugins, SSH remote mode, safety guardrails, benchmarks, and `v1.0.0` release
 
 ## Build & Test
