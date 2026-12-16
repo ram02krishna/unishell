@@ -42,13 +42,13 @@ func TestRunREPL(t *testing.T) {
 			name:         "ignores empty lines and exits on EOF",
 			input:        "\n   \t  \npwd\n",
 			wantExitCode: 0,
-			wantOutSub:   origWD,
+			wantOutSub:   filepath.ToSlash(origWD),
 		},
 		{
 			name:         "cd and pwd builtin in session",
 			input:        "cd '" + resolvedTmp + "'\npwd\n",
 			wantExitCode: 0,
-			wantOutSub:   resolvedTmp,
+			wantOutSub:   filepath.ToSlash(resolvedTmp),
 		},
 		{
 			name:         "tracks last exit code across failed and empty lines",
