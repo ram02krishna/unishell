@@ -15,12 +15,12 @@ func TestJobsFgBgBuiltins(t *testing.T) {
 	t.Run("jobs lists tracked entries", func(t *testing.T) {
 		osData, _ := jobs.NewOSJobData(0)
 		defer jobs.CloseOSData(osData)
-		env.Jobs().Add("sleep 5", 4242, 4242, jobs.StateRunning, nil, osData)
+		env.Jobs().Add("sleep 5", 4242, 4242, jobs.StateStopped, nil, osData)
 		code, out, errStr := runCmd(t, reg, env, "jobs", nil, "")
 		if code != 0 || errStr != "" {
 			t.Fatalf("jobs failed: code=%d err=%q", code, errStr)
 		}
-		if !strings.Contains(out, "[1]") || !strings.Contains(out, "running") || !strings.Contains(out, "sleep 5") {
+		if !strings.Contains(out, "[1]") || !strings.Contains(out, "stopped") || !strings.Contains(out, "sleep 5") {
 			t.Fatalf("unexpected jobs output:\n%s", out)
 		}
 	})
