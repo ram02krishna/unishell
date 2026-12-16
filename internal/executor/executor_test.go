@@ -1,0 +1,415 @@
+package executor
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ram02krishna/unishell/internal/builtins"
+)
+
+var helperBinPath string
+
+func TestMain(m *testing.M) {
+	tmpDir, err := os.MkdirTemp("", "unishell-exec-test-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "MkdirTemp: %v\n", err)
+		os.Exit(1)
+	}
+
+	binName := "helper"
+	if runtime.GOOS == "windows" {
+		binName = "helper.exe"
+	}
+	helperBinPath = filepath.Join(tmpDir, binName)
+
+	build := exec.Command("go", "build", "-o", helperBinPath, "./testdata/helper")
+	if out, err := build.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to build testdata/helper: %v\n%s\n", err, string(out))
+		_ = os.RemoveAll(tmpDir)
+		os.Exit(1)
+	}
+
+	code := m.Run()
+	_ = os.RemoveAll(tmpDir)
+	os.Exit(code)
+}
+
+func newTestExecutor(t *testing.T, extraEnv map[string]string) (*Executor, string) {
+	t.Helper()
+	workDir := t.TempDir()
+	env := builtins.NewEnvFromOS()
+	env.Set("HELPER", helperBinPath)
+	for k, v := range extraEnv {
+		env.Set(k, v)
+	}
+	return New(builtins.NewDefaultRegistry(), env), workDir
+}
+
+func TestExecutePipelines(t *testing.T) {
+	ex, _ := newTestExecutor(t, nil)
+
+	tests := []struct {
+		name     string
+		script   string
+		wantCode int
+		wantOut  string
+		wantErr  string
+	}{
+		{
+			name:     "builtin piped to external helper",
+			script:   `echo hello world | $HELPER upper`,
+			wantCode: 0,
+			wantOut:  "HELLO WORLD\n",
+		},
+		{
+			name:     "three stage pipeline",
+			script:   `$HELPER emit alpha beta | $HELPER upper | $HELPER prefix "-> "`,
+			wantCode: 0,
+			wantOut:  "-> ALPHA\n-> BETA\n",
+		},
+		{
+			name:     "external helper piped to builtin echo ignores stdin cleanly without hanging",
+			script:   `$HELPER emit one two three | echo done`,
+			wantCode: 0,
+			wantOut:  "done\n",
+		},
+		{
+			name:     "pipeline returns last stage exit code on failure",
+			script:   `$HELPER emit ok | $HELPER exit 7`,
+			wantCode: 7,
+		},
+		{
+			name:     "pipeline returns last stage exit code on recovery",
+			script:   `$HELPER exit 9 | $HELPER emit recovered`,
+			wantCode: 0,
+			wantOut:  "recovered\n",
+		},
+		{
+			name:     "builtin ast works inside pipeline",
+			script:   `ast "echo hi | pwd" | $HELPER count`,
+			wantCode: 0,
+			wantOut:  "9\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			code, err := ex.Eval(context.Background(), tc.script, builtins.IO{
+				In:  strings.NewReader(""),
+				Out: &out,
+				Err: &errBuf,
+			})
+			if err != nil {
+				t.Fatalf("Eval error: %v", err)
+			}
+			if code != tc.wantCode {
+				t.Fatalf("exit code = %d, want %d (out=%q, err=%q)", code, tc.wantCode, out.String(), errBuf.String())
+			}
+			gotOut := strings.ReplaceAll(out.String(), "\r\n", "\n")
+			if gotOut != tc.wantOut {
+				t.Fatalf("stdout = %q, want %q", gotOut, tc.wantOut)
+			}
+			if tc.wantErr != "" && !strings.Contains(errBuf.String(), tc.wantErr) {
+				t.Fatalf("stderr = %q, want substring %q", errBuf.String(), tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestExecuteRedirections(t *testing.T) {
+	ex, workDir := newTestExecutor(t, nil)
+	outFile := filepath.Join(workDir, "out.txt")
+	errFile := filepath.Join(workDir, "err.txt")
+	combFile := filepath.Join(workDir, "combined.txt")
+	inFile := filepath.Join(workDir, "in.txt")
+
+	if err := os.WriteFile(inFile, []byte("first\nsecond\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	t.Run("write and append redirections", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		cmd := fmt.Sprintf(`echo line1 > %q && echo line2 >> %q`, outFile, outFile)
+		code, err := ex.Eval(context.Background(), cmd, builtins.IO{Out: &out, Err: &errBuf})
+		if err != nil || code != 0 {
+			t.Fatalf("Eval = (%d, %v), err=%q", code, err, errBuf.String())
+		}
+		data, err := os.ReadFile(outFile)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		got := strings.ReplaceAll(string(data), "\r\n", "\n")
+		if got != "line1\nline2\n" {
+			t.Fatalf("file contents = %q, want %q", got, "line1\nline2\n")
+		}
+	})
+
+	t.Run("stdin redirection", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		cmd := fmt.Sprintf(`$HELPER upper < %q`, inFile)
+		code, err := ex.Eval(context.Background(), cmd, builtins.IO{Out: &out, Err: &errBuf})
+		if err != nil || code != 0 {
+			t.Fatalf("Eval = (%d, %v), err=%q", code, err, errBuf.String())
+		}
+		got := strings.ReplaceAll(out.String(), "\r\n", "\n")
+		if got != "FIRST\nSECOND\n" {
+			t.Fatalf("stdout = %q, want %q", got, "FIRST\nSECOND\n")
+		}
+	})
+
+	t.Run("stderr redirection 2>", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		cmd := fmt.Sprintf(`$HELPER emit-both stdout-msg stderr-msg 2> %q`, errFile)
+		code, err := ex.Eval(context.Background(), cmd, builtins.IO{Out: &out, Err: &errBuf})
+		if err != nil || code != 0 {
+			t.Fatalf("Eval = (%d, %v)", code, err)
+		}
+		if strings.ReplaceAll(out.String(), "\r\n", "\n") != "stdout-msg\n" {
+			t.Fatalf("stdout = %q, want stdout-msg", out.String())
+		}
+		data, err := os.ReadFile(errFile)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		if strings.ReplaceAll(string(data), "\r\n", "\n") != "stderr-msg\n" {
+			t.Fatalf("errFile = %q, want stderr-msg", string(data))
+		}
+	})
+
+	t.Run("combined redirection > file 2>&1", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		cmd := fmt.Sprintf(`$HELPER emit-both out-part err-part > %q 2>&1`, combFile)
+		code, err := ex.Eval(context.Background(), cmd, builtins.IO{Out: &out, Err: &errBuf})
+		if err != nil || code != 0 {
+			t.Fatalf("Eval = (%d, %v)", code, err)
+		}
+		data, err := os.ReadFile(combFile)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		text := string(data)
+		if !strings.Contains(text, "out-part") || !strings.Contains(text, "err-part") {
+			t.Fatalf("combined file = %q, expected both stdout and stderr", text)
+		}
+	})
+
+	t.Run("2>&1 before > file sends stderr to original stdout", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		separateOut := filepath.Join(workDir, "only-out.txt")
+		cmd := fmt.Sprintf(`$HELPER emit-both only-out err-to-orig 2>&1 > %q`, separateOut)
+		code, err := ex.Eval(context.Background(), cmd, builtins.IO{Out: &out, Err: &errBuf})
+		if err != nil || code != 0 {
+			t.Fatalf("Eval = (%d, %v)", code, err)
+		}
+		if !strings.Contains(out.String(), "err-to-orig") {
+			t.Fatalf("original stdout = %q, want err-to-orig", out.String())
+		}
+		data, _ := os.ReadFile(separateOut)
+		if !strings.Contains(string(data), "only-out") || strings.Contains(string(data), "err-to-orig") {
+			t.Fatalf("separateOut = %q, want only only-out", string(data))
+		}
+	})
+}
+
+func TestExecuteAndOrAndList(t *testing.T) {
+	ex, _ := newTestExecutor(t, nil)
+
+	tests := []struct {
+		name     string
+		script   string
+		wantCode int
+		wantOut  string
+	}{
+		{
+			name:     "and short-circuits on failure",
+			script:   `$HELPER exit 1 && echo skipped; echo after-$?`,
+			wantCode: 0,
+			wantOut:  "after-1\n",
+		},
+		{
+			name:     "or runs fallback on failure",
+			script:   `$HELPER exit 2 || echo fallback`,
+			wantCode: 0,
+			wantOut:  "fallback\n",
+		},
+		{
+			name:     "or skips fallback on success",
+			script:   `$HELPER exit 0 || echo skipped; echo ok-$?`,
+			wantCode: 0,
+			wantOut:  "ok-0\n",
+		},
+		{
+			name:     "newline list runs sequentially",
+			script:   "echo one\necho two",
+			wantCode: 0,
+			wantOut:  "one\ntwo\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			code, err := ex.Eval(context.Background(), tc.script, builtins.IO{Out: &out, Err: &errBuf})
+			if err != nil {
+				t.Fatalf("Eval error: %v", err)
+			}
+			if code != tc.wantCode {
+				t.Fatalf("exit code = %d, want %d", code, tc.wantCode)
+			}
+			got := strings.ReplaceAll(out.String(), "\r\n", "\n")
+			if got != tc.wantOut {
+				t.Fatalf("stdout = %q, want %q", got, tc.wantOut)
+			}
+		})
+	}
+}
+
+func TestExecuteExpansions(t *testing.T) {
+	homeDir := t.TempDir()
+	workDir := t.TempDir()
+	for _, f := range []string{"a.go", "b.go", "c.txt"} {
+		if err := os.WriteFile(filepath.Join(workDir, f), []byte("x"), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+
+	ex := New(builtins.NewDefaultRegistry(), builtins.NewEnv(map[string]string{
+		"HELPER":      helperBinPath,
+		"HOME":        homeDir,
+		"USERPROFILE": homeDir,
+		"GREETING":    "hello",
+	}))
+
+	t.Run("variable and quoting expansion", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		script := `$HELPER echo-args "$GREETING" '$GREETING' ${GREETING}_world`
+		code, err := ex.Eval(context.Background(), script, builtins.IO{Out: &out, Err: &errBuf})
+		if err != nil || code != 0 {
+			t.Fatalf("Eval = (%d, %v), err=%q", code, err, errBuf.String())
+		}
+		got := strings.ReplaceAll(out.String(), "\r\n", "\n")
+		want := "0:hello\n1:$GREETING\n2:hello_world\n"
+		if got != want {
+			t.Fatalf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("tilde expansion unquoted vs quoted", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		script := `$HELPER echo-args ~ ~/sub "~" '~'`
+		code, err := ex.Eval(context.Background(), script, builtins.IO{Out: &out, Err: &errBuf})
+		if err != nil || code != 0 {
+			t.Fatalf("Eval = (%d, %v), err=%q", code, err, errBuf.String())
+		}
+		got := strings.ReplaceAll(out.String(), "\r\n", "\n")
+		want := fmt.Sprintf("0:%s\n1:%s/sub\n2:~\n3:~\n", homeDir, homeDir)
+		if got != want {
+			t.Fatalf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("glob expansion unquoted vs quoted", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		pattern := filepath.ToSlash(filepath.Join(workDir, "*.go"))
+		quotedPat := filepath.ToSlash(filepath.Join(workDir, "*.go"))
+		script := fmt.Sprintf(`$HELPER echo-args %s %q`, pattern, quotedPat)
+		code, err := ex.Eval(context.Background(), script, builtins.IO{Out: &out, Err: &errBuf})
+		if err != nil || code != 0 {
+			t.Fatalf("Eval = (%d, %v), err=%q", code, err, errBuf.String())
+		}
+		got := strings.ReplaceAll(out.String(), "\r\n", "\n")
+		want := fmt.Sprintf("0:%s\n1:%s\n2:%s\n",
+			filepath.Join(workDir, "a.go"),
+			filepath.Join(workDir, "b.go"),
+			quotedPat,
+		)
+		if got != want {
+			t.Fatalf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("command substitution unquoted, double-quoted, and single-quoted", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		script := `$HELPER echo-args $($HELPER emit one two) "$($HELPER emit 'spaced   text')" '$($HELPER emit literal)'`
+		code, err := ex.Eval(context.Background(), script, builtins.IO{Out: &out, Err: &errBuf})
+		if err != nil || code != 0 {
+			t.Fatalf("Eval = (%d, %v), err=%q", code, err, errBuf.String())
+		}
+		got := strings.ReplaceAll(out.String(), "\r\n", "\n")
+		want := "0:one\n1:two\n2:spaced   text\n3:$($HELPER emit literal)\n"
+		if got != want {
+			t.Fatalf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("export updates env for subsequent external commands", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		script := `export MY_VAR=abc123 && $HELPER getenv MY_VAR`
+		code, err := ex.Eval(context.Background(), script, builtins.IO{Out: &out, Err: &errBuf})
+		if err != nil || code != 0 {
+			t.Fatalf("Eval = (%d, %v), err=%q", code, err, errBuf.String())
+		}
+		got := strings.ReplaceAll(out.String(), "\r\n", "\n")
+		if got != "abc123\n" {
+			t.Fatalf("stdout = %q, want %q", got, "abc123\n")
+		}
+	})
+}
+
+func TestExecuteCancellationAndNoGoroutineLeak(t *testing.T) {
+	ex, _ := newTestExecutor(t, nil)
+
+	// Warm up once before measuring baseline goroutines.
+	var warmOut, warmErr bytes.Buffer
+	_, _ = ex.Eval(context.Background(), `$HELPER emit warm | $HELPER count`, builtins.IO{Out: &warmOut, Err: &warmErr})
+	runtime.GC()
+	time.Sleep(20 * time.Millisecond)
+	baseline := runtime.NumGoroutine()
+
+	t.Run("context cancellation aborts long pipeline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		defer cancel()
+
+		var out, errBuf bytes.Buffer
+		start := time.Now()
+		code, err := ex.Eval(ctx, `$HELPER sleep 3000 | $HELPER count`, builtins.IO{Out: &out, Err: &errBuf})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("Eval error: %v", err)
+		}
+		if code == 0 {
+			t.Fatalf("expected non-zero exit code on cancelled pipeline, got 0")
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("cancellation took too long: %v", elapsed)
+		}
+	})
+
+	t.Run("multiple pipelines and error paths leave zero leaked goroutines", func(t *testing.T) {
+		for i := 0; i < 10; i++ {
+			var out, errBuf bytes.Buffer
+			_, _ = ex.Eval(context.Background(), `$HELPER emit a b c | $HELPER upper | $HELPER count`, builtins.IO{Out: &out, Err: &errBuf})
+			_, _ = ex.Eval(context.Background(), `unishell-nonexistent-bin | $HELPER count`, builtins.IO{Out: &out, Err: &errBuf})
+		}
+
+		// Allow runtime scheduler a brief window to reap exited goroutines.
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			runtime.GC()
+			if runtime.NumGoroutine() <= baseline+1 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("goroutines leaked: baseline=%d, after=%d", baseline, runtime.NumGoroutine())
+	})
+}
