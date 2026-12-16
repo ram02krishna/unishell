@@ -14,6 +14,7 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/ram02krishna/unishell/internal/jobs"
 	"github.com/ram02krishna/unishell/internal/parser"
 )
 
@@ -64,6 +65,7 @@ type Env struct {
 	exitRequested bool
 	exitCode      int
 	dialect       string
+	jobs          *jobs.Table
 }
 
 // NewEnv creates an Env initialized with a copy of initial variables.
@@ -72,7 +74,7 @@ func NewEnv(initial map[string]string) *Env {
 	for k, v := range initial {
 		vars[k] = v
 	}
-	return &Env{vars: vars, dialect: DialectAuto}
+	return &Env{vars: vars, dialect: DialectAuto, jobs: jobs.NewTable()}
 }
 
 // NewEnvFromOS creates an Env populated from os.Environ().
@@ -84,7 +86,17 @@ func NewEnvFromOS() *Env {
 			vars[k] = v
 		}
 	}
-	return &Env{vars: vars, dialect: DialectAuto}
+	return &Env{vars: vars, dialect: DialectAuto, jobs: jobs.NewTable()}
+}
+
+// Jobs returns the shell's job control table.
+func (e *Env) Jobs() *jobs.Table {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.jobs == nil {
+		e.jobs = jobs.NewTable()
+	}
+	return e.jobs
 }
 
 // Clone returns an independent copy of the environment variables, dialect, and last exit code.
@@ -286,6 +298,11 @@ func NewDefaultRegistry() *Registry {
 	r.Register(hostnameCommand{})
 	r.Register(envCommand{})
 	r.Register(netinfoCommand{})
+
+	// Job control builtins (Week 7).
+	r.Register(jobsCommand{})
+	r.Register(fgCommand{})
+	r.Register(bgCommand{})
 
 	return r
 }

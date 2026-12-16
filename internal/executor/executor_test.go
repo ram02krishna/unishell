@@ -461,6 +461,35 @@ func TestExecuteCrossDialectProcessCommands(t *testing.T) {
 	})
 }
 
+func TestExecuteBackgroundJobAndFG(t *testing.T) {
+	ex, _ := newTestExecutor(t, nil)
+	t.Cleanup(func() { ex.Env.Jobs().KillAll() })
+
+	var out, errBuf bytes.Buffer
+	code, err := ex.Eval(context.Background(), `$HELPER sleep 150 &`, builtins.IO{Out: &out, Err: &errBuf})
+	if err != nil || code != 0 {
+		t.Fatalf("background start failed: code=%d err=%v stderr=%q", code, err, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "[1]") {
+		t.Fatalf("expected [1] job notification, got %q", out.String())
+	}
+
+	var jobsOut, jobsErr bytes.Buffer
+	code, err = ex.Eval(context.Background(), `jobs`, builtins.IO{Out: &jobsOut, Err: &jobsErr})
+	if err != nil || code != 0 {
+		t.Fatalf("jobs failed: code=%d err=%v", code, err)
+	}
+	if !strings.Contains(jobsOut.String(), "[1]") {
+		t.Fatalf("expected job [1] in jobs output, got %q", jobsOut.String())
+	}
+
+	var fgOut, fgErr bytes.Buffer
+	code, err = ex.Eval(context.Background(), `fg %1`, builtins.IO{Out: &fgOut, Err: &fgErr})
+	if err != nil || code != 0 {
+		t.Fatalf("fg %%1 failed: code=%d err=%v stderr=%q", code, err, fgErr.String())
+	}
+}
+
 func TestExecuteAndOrAndList(t *testing.T) {
 	ex, _ := newTestExecutor(t, nil)
 
