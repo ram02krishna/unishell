@@ -2,13 +2,16 @@ package builtins
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestIsBuiltin(t *testing.T) {
+func TestRegistryLookup(t *testing.T) {
+	reg := NewDefaultRegistry()
+
 	tests := []struct {
 		name string
 		want bool
@@ -18,14 +21,16 @@ func TestIsBuiltin(t *testing.T) {
 		{name: "exit", want: true},
 		{name: "export", want: true},
 		{name: "ast", want: true},
+		{name: "echo", want: true},
 		{name: "ls", want: false},
 		{name: "", want: false},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := IsBuiltin(tc.name); got != tc.want {
-				t.Fatalf("IsBuiltin(%q) = %v, want %v", tc.name, got, tc.want)
+			_, got := reg.Lookup(tc.name)
+			if got != tc.want {
+				t.Fatalf("Lookup(%q) = %v, want %v", tc.name, got, tc.want)
 			}
 		})
 	}
@@ -38,9 +43,8 @@ func TestRunPWD(t *testing.T) {
 	}
 
 	tmp := t.TempDir()
-	// Restore CWD before t.TempDir() cleanup runs (t.Cleanup executes LIFO),
-	// otherwise Windows rejects deleting the active working directory.
 	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
 	resolvedTmp, err := filepath.EvalSymlinks(tmp)
 	if err != nil {
 		resolvedTmp = tmp
@@ -48,6 +52,9 @@ func TestRunPWD(t *testing.T) {
 	if err := os.Chdir(resolvedTmp); err != nil {
 		t.Fatalf("Chdir: %v", err)
 	}
+
+	reg := NewDefaultRegistry()
+	cmd, _ := reg.Lookup("pwd")
 
 	tests := []struct {
 		name     string
@@ -73,10 +80,7 @@ func TestRunPWD(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errBuf bytes.Buffer
-			code, handled := Run("pwd", tc.args, &State{}, IO{Out: &out, Err: &errBuf})
-			if !handled {
-				t.Fatal("expected pwd to be handled as builtin")
-			}
+			code := cmd.Run(context.Background(), NewEnv(nil), Invocation{Cmd: "pwd", Args: tc.args}, IO{Out: &out, Err: &errBuf})
 			if code != tc.wantCode {
 				t.Fatalf("exit code = %d, want %d", code, tc.wantCode)
 			}
@@ -107,10 +111,10 @@ func TestRunCD(t *testing.T) {
 	if err != nil {
 		resolvedHome = homeDir
 	}
-	// Register CWD restoration after t.TempDir() so Windows can remove temp dirs.
 	t.Cleanup(func() { _ = os.Chdir(origWD) })
-	t.Setenv("HOME", resolvedHome)
-	t.Setenv("USERPROFILE", resolvedHome)
+
+	reg := NewDefaultRegistry()
+	cmd, _ := reg.Lookup("cd")
 
 	tests := []struct {
 		name     string
@@ -148,10 +152,8 @@ func TestRunCD(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errBuf bytes.Buffer
-			code, handled := Run("cd", tc.args, &State{}, IO{Out: &out, Err: &errBuf})
-			if !handled {
-				t.Fatal("expected cd to be handled as builtin")
-			}
+			env := NewEnv(map[string]string{"HOME": resolvedHome})
+			code := cmd.Run(context.Background(), env, Invocation{Cmd: "cd", Args: tc.args}, IO{Out: &out, Err: &errBuf})
 			if code != tc.wantCode {
 				t.Fatalf("exit code = %d, want %d (stderr: %s)", code, tc.wantCode, errBuf.String())
 			}
@@ -172,6 +174,9 @@ func TestRunCD(t *testing.T) {
 }
 
 func TestRunExit(t *testing.T) {
+	reg := NewDefaultRegistry()
+	cmd, _ := reg.Lookup("exit")
+
 	tests := []struct {
 		name          string
 		initialLast   int
@@ -219,19 +224,19 @@ func TestRunExit(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errBuf bytes.Buffer
-			state := &State{LastExitCode: tc.initialLast}
-			code, handled := Run("exit", tc.args, state, IO{Out: &out, Err: &errBuf})
-			if !handled {
-				t.Fatal("expected exit to be handled as builtin")
-			}
+			env := NewEnv(nil)
+			env.SetLastExitCode(tc.initialLast)
+
+			code := cmd.Run(context.Background(), env, Invocation{Cmd: "exit", Args: tc.args}, IO{Out: &out, Err: &errBuf})
 			if code != tc.wantCode {
 				t.Fatalf("exit code = %d, want %d", code, tc.wantCode)
 			}
-			if state.ExitRequested != tc.wantExit {
-				t.Fatalf("ExitRequested = %v, want %v", state.ExitRequested, tc.wantExit)
+			gotExitCode, gotExit := env.ExitStatus()
+			if gotExit != tc.wantExit {
+				t.Fatalf("ExitRequested = %v, want %v", gotExit, tc.wantExit)
 			}
-			if tc.wantExit && state.ExitCode != tc.wantExitCode {
-				t.Fatalf("ExitCode = %d, want %d", state.ExitCode, tc.wantExitCode)
+			if tc.wantExit && gotExitCode != tc.wantExitCode {
+				t.Fatalf("ExitCode = %d, want %d", gotExitCode, tc.wantExitCode)
 			}
 			if tc.wantErrSubstr != "" && !strings.Contains(errBuf.String(), tc.wantErrSubstr) {
 				t.Fatalf("stderr = %q, want substring %q", errBuf.String(), tc.wantErrSubstr)
@@ -241,15 +246,16 @@ func TestRunExit(t *testing.T) {
 }
 
 func TestRunExport(t *testing.T) {
-	t.Setenv("UNISHELL_TEST_EXISTING", "hello")
+	reg := NewDefaultRegistry()
+	cmd, _ := reg.Lookup("export")
 
 	tests := []struct {
-		name      string
-		args      []string
-		wantCode  int
-		checkEnv  map[string]string
-		wantOut   string
-		wantErr   string
+		name     string
+		args     []string
+		wantCode int
+		checkEnv map[string]string
+		wantOut  string
+		wantErr  string
 	}{
 		{
 			name:     "set variable",
@@ -286,17 +292,14 @@ func TestRunExport(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errBuf bytes.Buffer
-			code, handled := Run("export", tc.args, &State{}, IO{Out: &out, Err: &errBuf})
-			if !handled {
-				t.Fatal("expected export to be handled as builtin")
-			}
+			env := NewEnv(map[string]string{"UNISHELL_TEST_EXISTING": "hello"})
+			code := cmd.Run(context.Background(), env, Invocation{Cmd: "export", Args: tc.args}, IO{Out: &out, Err: &errBuf})
 			if code != tc.wantCode {
 				t.Fatalf("exit code = %d, want %d", code, tc.wantCode)
 			}
 			for k, v := range tc.checkEnv {
-				t.Cleanup(func() { _ = os.Unsetenv(k) })
-				if got := os.Getenv(k); got != v {
-					t.Fatalf("os.Getenv(%q) = %q, want %q", k, got, v)
+				if got, _ := env.Get(k); got != v {
+					t.Fatalf("env.Get(%q) = %q, want %q", k, got, v)
 				}
 			}
 			if tc.wantOut != "" && !strings.Contains(out.String(), tc.wantOut) {
@@ -310,6 +313,9 @@ func TestRunExport(t *testing.T) {
 }
 
 func TestRunAST(t *testing.T) {
+	reg := NewDefaultRegistry()
+	cmd, _ := reg.Lookup("ast")
+
 	tests := []struct {
 		name       string
 		args       []string
@@ -340,10 +346,7 @@ func TestRunAST(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errBuf bytes.Buffer
-			code, handled := Run("ast", tc.args, &State{}, IO{Out: &out, Err: &errBuf})
-			if !handled {
-				t.Fatal("expected ast to be handled as builtin")
-			}
+			code := cmd.Run(context.Background(), NewEnv(nil), Invocation{Cmd: "ast", Args: tc.args}, IO{Out: &out, Err: &errBuf})
 			if code != tc.wantCode {
 				t.Fatalf("exit code = %d, want %d (stderr=%q)", code, tc.wantCode, errBuf.String())
 			}
@@ -352,6 +355,34 @@ func TestRunAST(t *testing.T) {
 			}
 			if tc.wantErrSub != "" && !strings.Contains(errBuf.String(), tc.wantErrSub) {
 				t.Fatalf("stderr = %q, want substring %q", errBuf.String(), tc.wantErrSub)
+			}
+		})
+	}
+}
+
+func TestRunEcho(t *testing.T) {
+	reg := NewDefaultRegistry()
+	cmd, _ := reg.Lookup("echo")
+
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "no args", args: nil, want: "\n"},
+		{name: "single arg", args: []string{"hello"}, want: "hello\n"},
+		{name: "multiple args", args: []string{"hello", "world", "123"}, want: "hello world 123\n"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			code := cmd.Run(context.Background(), NewEnv(nil), Invocation{Cmd: "echo", Args: tc.args}, IO{Out: &out, Err: &errBuf})
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0", code)
+			}
+			if out.String() != tc.want {
+				t.Fatalf("stdout = %q, want %q", out.String(), tc.want)
 			}
 		})
 	}
