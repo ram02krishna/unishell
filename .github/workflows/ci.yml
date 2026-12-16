@@ -31,3 +31,7 @@ jobs:
 
       - name: Go Test
         run: go test -v ./...
+
+      - name: Go Test Race (Linux)
+        if: runner.os == 'Linux'
+        run: go test -race ./...
