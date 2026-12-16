@@ -22,8 +22,9 @@ const (
 	TokenSemi        // ;
 	TokenRedirOut    // >
 	TokenRedirAppend // >>
-	TokenRedirIn     // <
-	TokenRedirErr    // 2>
+	TokenRedirIn       // <
+	TokenRedirErr      // 2>
+	TokenRedirErrToOut // 2>&1
 )
 
 // String returns a human-readable name for the TokenKind.
@@ -53,6 +54,8 @@ func (k TokenKind) String() string {
 		return "<"
 	case TokenRedirErr:
 		return "2>"
+	case TokenRedirErrToOut:
+		return "2>&1"
 	default:
 		return fmt.Sprintf("TokenKind(%d)", int(k))
 	}
@@ -67,6 +70,7 @@ const (
 	PartDoubleQuoted                 // Text inside "..."; no glob expansion
 	PartEscaped                      // Backslash-escaped character; literal, no glob expansion
 	PartVar                          // Variable reference ($VAR, ${VAR}, $?)
+	PartCmdSub                       // Command substitution $(...)
 )
 
 // String returns a readable name for PartKind.
@@ -82,6 +86,8 @@ func (k PartKind) String() string {
 		return "escaped"
 	case PartVar:
 		return "var"
+	case PartCmdSub:
+		return "cmdsub"
 	default:
 		return fmt.Sprintf("PartKind(%d)", int(k))
 	}
@@ -286,6 +292,15 @@ func (s *scanner) scanOperator() (Token, bool) {
 		return Token{Kind: TokenRedirIn, Raw: "<", Line: tokLine, Column: tokCol}, true
 	case '2':
 		if nextB, ok := s.peekByteAt(1); ok && nextB == '>' {
+			if b2, ok2 := s.peekByteAt(2); ok2 && b2 == '&' {
+				if b3, ok3 := s.peekByteAt(3); ok3 && b3 == '1' {
+					s.next()
+					s.next()
+					s.next()
+					s.next()
+					return Token{Kind: TokenRedirErrToOut, Raw: "2>&1", Line: tokLine, Column: tokCol}, true
+				}
+			}
 			s.next()
 			s.next()
 			return Token{Kind: TokenRedirErr, Raw: "2>", Line: tokLine, Column: tokCol}, true
@@ -508,6 +523,18 @@ func (s *scanner) scanDollar(quoted bool) (WordPart, bool, error) {
 		}, true, nil
 	}
 
+	if r == '(' {
+		cmdStr, err := s.scanCmdSub(dollarLine, dollarCol)
+		if err != nil {
+			return WordPart{}, false, err
+		}
+		return WordPart{
+			Kind:   PartCmdSub,
+			Value:  cmdStr,
+			Quoted: quoted,
+		}, true, nil
+	}
+
 	if r == '{' {
 		s.next() // consume '{'
 		var nameBuf strings.Builder
@@ -561,6 +588,67 @@ func (s *scanner) scanDollar(quoted bool) (WordPart, bool, error) {
 	}
 
 	return WordPart{}, false, nil
+}
+
+func (s *scanner) scanCmdSub(startLine, startCol int) (string, error) {
+	s.next() // consume '('
+	var buf strings.Builder
+	depth := 1
+	inSingle := false
+	inDouble := false
+
+	for !s.atEOF() {
+		ch := s.next()
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
+			}
+			buf.WriteRune(ch)
+			continue
+		}
+
+		if ch == '\\' {
+			buf.WriteRune(ch)
+			if !s.atEOF() {
+				buf.WriteRune(s.next())
+			}
+			continue
+		}
+
+		if inDouble {
+			if ch == '"' {
+				inDouble = false
+			}
+			buf.WriteRune(ch)
+			continue
+		}
+
+		switch ch {
+		case '\'':
+			inSingle = true
+			buf.WriteRune(ch)
+		case '"':
+			inDouble = true
+			buf.WriteRune(ch)
+		case '(':
+			depth++
+			buf.WriteRune(ch)
+		case ')':
+			depth--
+			if depth == 0 {
+				return buf.String(), nil
+			}
+			buf.WriteRune(ch)
+		default:
+			buf.WriteRune(ch)
+		}
+	}
+
+	return "", &LexError{
+		Line:    startLine,
+		Column:  startCol,
+		Message: "unterminated $(...) command substitution",
+	}
 }
 
 func isWordTerminator(r rune) bool {

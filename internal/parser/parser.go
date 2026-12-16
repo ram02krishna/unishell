@@ -9,7 +9,7 @@ Grammar:
 	and_or     = pipeline ( ( "&&" | "||" ) NEWLINE* pipeline )*
 	pipeline   = simple ( "|" NEWLINE* simple )*
 	simple     = ( word | redir )+
-	redir      = ( ">" | ">>" | "<" | "2>" ) word
+	redir      = ( ">" | ">>" | "<" | "2>" ) word | "2>&1"
 */
 package parser
 
@@ -200,6 +200,14 @@ func (p *parser) parseSimple() (*Simple, error) {
 		cur := p.peek()
 		if isRedirOp(cur.Kind) {
 			opTok := p.advance()
+			if opTok.Kind == lexer.TokenRedirErrToOut {
+				cmd.Redirs = append(cmd.Redirs, Redir{
+					Op:     opTok.Raw,
+					Line:   opTok.Line,
+					Column: opTok.Column,
+				})
+				continue
+			}
 			targetTok := p.peek()
 			if targetTok.Kind != lexer.TokenWord {
 				msg := fmt.Sprintf("expected redirection target after %q, got %q", opTok.Raw, targetTok.Kind)
@@ -244,7 +252,7 @@ func isSimpleStart(k lexer.TokenKind) bool {
 
 func isRedirOp(k lexer.TokenKind) bool {
 	switch k {
-	case lexer.TokenRedirOut, lexer.TokenRedirAppend, lexer.TokenRedirIn, lexer.TokenRedirErr:
+	case lexer.TokenRedirOut, lexer.TokenRedirAppend, lexer.TokenRedirIn, lexer.TokenRedirErr, lexer.TokenRedirErrToOut:
 		return true
 	default:
 		return false
