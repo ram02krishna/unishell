@@ -29,7 +29,7 @@ func (w Word) HasGlob() bool {
 
 // Redir represents an I/O redirection attached to a Simple command.
 type Redir struct {
-	Op     string // ">", ">>", "<", or "2>"
+	Op     string // ">", ">>", "<", "2>", or "2>&1"
 	Target Word
 	Line   int
 	Column int
@@ -124,6 +124,10 @@ func formatSimple(b *strings.Builder, s *Simple, indent string, idx int) {
 		fmt.Fprintf(b, "%s  Arg: %s\n", indent, formatWord(arg))
 	}
 	for _, r := range s.Redirs {
+		if r.Op == "2>&1" {
+			fmt.Fprintf(b, "%s  Redir(%s)\n", indent, r.Op)
+			continue
+		}
 		fmt.Fprintf(b, "%s  Redir(%s): %s\n", indent, r.Op, formatWord(r.Target))
 	}
 }

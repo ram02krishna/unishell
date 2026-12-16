@@ -148,6 +148,26 @@ func TestLex(t *testing.T) {
 			input:   "echo ${1BAD}",
 			wantErr: "line 1, column 6: bad substitution",
 		},
+		{
+			name:      "2>&1 operator",
+			input:     "cmd > out.log 2>&1",
+			wantKinds: []TokenKind{TokenWord, TokenRedirOut, TokenWord, TokenRedirErrToOut, TokenEOF},
+		},
+		{
+			name:      "command substitution unquoted and double quoted",
+			input:     `echo $(pwd) "$(echo 'a)b' $(whoami))"`,
+			wantKinds: []TokenKind{TokenWord, TokenWord, TokenWord, TokenEOF},
+			wantParts: [][]WordPart{
+				{{Kind: PartLiteral, Value: "echo"}},
+				{{Kind: PartCmdSub, Value: "pwd", Quoted: false}},
+				{{Kind: PartCmdSub, Value: "echo 'a)b' $(whoami)", Quoted: true}},
+			},
+		},
+		{
+			name:    "unterminated command substitution",
+			input:   "echo $(pwd",
+			wantErr: "line 1, column 6: unterminated $(...) command substitution",
+		},
 	}
 
 	for _, tc := range tests {
