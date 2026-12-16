@@ -220,6 +220,63 @@ func TestExecuteRedirections(t *testing.T) {
 	})
 }
 
+func TestExecuteNativeBuiltinsInPipelines(t *testing.T) {
+	workDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(workDir, "b.go"), []byte("beta\nalpha\nbeta\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(workDir, "a.go"), []byte("alpha\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(workDir, "notes.txt"), []byte("ignore\n"), 0o644)
+
+	ex := New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
+	ex.Env.SetDialect(builtins.DialectGNU)
+
+	dirArg := filepath.ToSlash(workDir)
+	tests := []struct {
+		name     string
+		script   string
+		wantCode int
+		wantOut  string
+	}{
+		{
+			name:     "ls piped to grep, sort, and wc -l",
+			script:   fmt.Sprintf(`ls %q | grep '\.go$' | sort -r | wc -l`, dirArg),
+			wantCode: 0,
+			wantOut:  "2\n",
+		},
+		{
+			name:     "cat piped to sed, sort, and uniq -c",
+			script:   fmt.Sprintf(`cat %q | sed 's/beta/gamma/' | sort | uniq -c`, filepath.ToSlash(filepath.Join(workDir, "b.go"))),
+			wantCode: 0,
+			wantOut:  "   1 alpha\n   2 gamma\n",
+		},
+		{
+			name:     "find piped to grep and head",
+			script:   fmt.Sprintf(`find %q -type f | grep '\.go$' | sort | head -n 1`, dirArg),
+			wantCode: 0,
+			wantOut:  filepath.ToSlash(filepath.Join(workDir, "a.go")) + "\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			code, err := ex.Eval(context.Background(), tc.script, builtins.IO{
+				In:  strings.NewReader(""),
+				Out: &out,
+				Err: &errBuf,
+			})
+			if err != nil {
+				t.Fatalf("Eval error: %v", err)
+			}
+			if code != tc.wantCode {
+				t.Fatalf("exit code = %d, want %d (err=%q)", code, tc.wantCode, errBuf.String())
+			}
+			if out.String() != tc.wantOut {
+				t.Fatalf("stdout = %q, want %q", out.String(), tc.wantOut)
+			}
+		})
+	}
+}
+
 func TestExecuteAndOrAndList(t *testing.T) {
 	ex, _ := newTestExecutor(t, nil)
 
