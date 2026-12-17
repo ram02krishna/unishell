@@ -1,0 +1,8 @@
+Input:      dir /a
+Dialect:    cmd
+Canonical:  ls -a
+Equivalents:
+  bash:       ls -a
+  mac:        ls -a
+  cmd:        dir /a
+  powershell: Get-ChildItem -Force

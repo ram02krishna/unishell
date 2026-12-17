@@ -1,0 +1,8 @@
+Input:      osascript -e beep
+Dialect:    mac
+Canonical:  osascript -e beep (macOS-only)
+Equivalents:
+  bash:       (osascript: macOS only (AppleScript automation has no Linux or Windows equivalent))
+  mac:        osascript -e beep
+  cmd:        (osascript: macOS only (AppleScript automation has no Linux or Windows equivalent))
+  powershell: (osascript: macOS only (AppleScript automation has no Linux or Windows equivalent))

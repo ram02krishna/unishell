@@ -1,0 +1,8 @@
+Input:      pbcopy
+Dialect:    mac
+Canonical:  pbcopy (macOS-only)
+Equivalents:
+  bash:       xclip / xsel / wl-copy
+  mac:        pbcopy
+  cmd:        clip
+  powershell: Set-Clipboard
