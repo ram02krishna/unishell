@@ -9,10 +9,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"sync"
 
 	"github.com/ram02krishna/unishell/internal/builtins"
+	"github.com/ram02krishna/unishell/internal/dialect"
+	"github.com/ram02krishna/unishell/internal/dialect/mac"
 	"github.com/ram02krishna/unishell/internal/parser"
+	"github.com/ram02krishna/unishell/internal/translate"
 )
 
 // Executor evaluates parsed UniShell AST nodes against a builtin Registry and Env.
@@ -202,18 +206,47 @@ func (e *Executor) execSimple(ctx context.Context, cmd *parser.Simple, baseIO bu
 		return 0
 	}
 
-	name := args[0]
-	cmdArgs := args[1:]
-
-	if builtin, ok := e.Registry.Lookup(name); ok {
+	if args[0] == "explain" {
 		defer closeOwned()
-		return builtin.Run(ctx, e.Env, builtins.Invocation{
-			Cmd:  name,
-			Args: cmdArgs,
-		}, resolvedIO)
+		text, expErr := translate.Explain(args[1:], runtime.GOOS)
+		if expErr != nil {
+			fmt.Fprintf(resolvedIO.Err, "explain: %v\n", expErr)
+			return 2
+		}
+		fmt.Fprint(resolvedIO.Out, text)
+		return 0
 	}
 
-	return e.runExternal(ctx, name, cmdArgs, resolvedIO, closeOwned)
+	rawDial, _ := dialect.Parse(e.Env.RawDialect())
+	activeDial := dialect.Resolve(rawDial, args[0], runtime.GOOS)
+
+	if activeDial == dialect.Mac {
+		if plan, ok := mac.Resolve(runtime.GOOS, args, exec.LookPath); ok {
+			if plan.Unsupported {
+				closeOwned()
+				fmt.Fprintln(resolvedIO.Err, plan.Hint)
+				return 1
+			}
+			if plan.Note != "" {
+				fmt.Fprintln(resolvedIO.Err, plan.Note)
+			}
+			return e.runExternal(ctx, plan.Command, plan.Args, resolvedIO, closeOwned)
+		}
+	}
+
+	inv, transErr := translate.Translate(activeDial, args)
+	if transErr != nil {
+		closeOwned()
+		fmt.Fprintf(resolvedIO.Err, "unishell: %v\n", transErr)
+		return 2
+	}
+
+	if builtin, ok := e.Registry.Lookup(inv.Cmd); ok {
+		defer closeOwned()
+		return builtin.Run(ctx, e.Env, inv, resolvedIO)
+	}
+
+	return e.runExternal(ctx, inv.Cmd, inv.Args, resolvedIO, closeOwned)
 }
 
 func (e *Executor) applyRedirs(ctx context.Context, redirs []parser.Redir, baseIO builtins.IO) (builtins.IO, func(), error) {
