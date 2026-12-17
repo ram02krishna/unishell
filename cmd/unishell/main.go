@@ -10,13 +10,35 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/ram02krishna/unishell/internal/builtins"
 	"github.com/ram02krishna/unishell/internal/executor"
+	"github.com/ram02krishna/unishell/internal/jobs"
 	"github.com/ram02krishna/unishell/internal/translate"
 )
 
 const defaultPrompt = "unishell> "
+
+type fgCancelState struct {
+	mu     sync.Mutex
+	cancel context.CancelFunc
+}
+
+func (f *fgCancelState) Set(cancel context.CancelFunc) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancel = cancel
+}
+
+func (f *fgCancelState) Cancel() {
+	f.mu.Lock()
+	c := f.cancel
+	f.mu.Unlock()
+	if c != nil {
+		c()
+	}
+}
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--explain" {
@@ -29,12 +51,20 @@ func main() {
 		os.Exit(0)
 	}
 
+	fg := &fgCancelState{}
+	jobs.ConfigureShellSignals(fg.Cancel)
+
 	exec := executor.New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
-	code := runREPL(context.Background(), os.Stdin, os.Stdout, os.Stderr, defaultPrompt, exec)
+	code := runREPLWithCancel(context.Background(), os.Stdin, os.Stdout, os.Stderr, defaultPrompt, exec, fg)
+	exec.Env.Jobs().KillAll()
 	os.Exit(code)
 }
 
 func runREPL(ctx context.Context, in io.Reader, out, errOut io.Writer, prompt string, exec *executor.Executor) int {
+	return runREPLWithCancel(ctx, in, out, errOut, prompt, exec, &fgCancelState{})
+}
+
+func runREPLWithCancel(ctx context.Context, in io.Reader, out, errOut io.Writer, prompt string, exec *executor.Executor, fg *fgCancelState) int {
 	if exec == nil {
 		exec = executor.New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
 	}
@@ -46,13 +76,26 @@ func runREPL(ctx context.Context, in io.Reader, out, errOut io.Writer, prompt st
 	}
 
 	for {
+		tbl := exec.Env.Jobs()
+		jobs.ReapChildren(tbl)
+		for _, doneJob := range tbl.PruneDone() {
+			if prompt != "" {
+				fmt.Fprintf(out, "[%d] Done     %s\n", doneJob.ID, doneJob.Command)
+			}
+		}
+
 		if prompt != "" {
 			fmt.Fprint(out, prompt)
 		}
 
 		line, err := reader.ReadString('\n')
 		if len(strings.TrimSpace(line)) > 0 {
-			_, evalErr := exec.Eval(ctx, line, streams)
+			fgCtx, cancel := context.WithCancel(ctx)
+			fg.Set(cancel)
+			_, evalErr := exec.Eval(fgCtx, line, streams)
+			fg.Set(nil)
+			cancel()
+
 			if evalErr != nil {
 				fmt.Fprintf(errOut, "unishell: %v\n", evalErr)
 				exec.Env.SetLastExitCode(2)
