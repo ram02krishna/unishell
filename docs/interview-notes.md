@@ -123,3 +123,21 @@ All filesystem and text builtins live in `internal/builtins` behind the `Command
 
 3. **Why is a pseudo-terminal (PTY / ConPTY) required for `vim`, `ssh`, or `top` instead of standard `os.Pipe` stdio?**
    Interactive programs call `isatty()` / `tcgetattr()` / console mode APIs to enable raw keystroke input, cursor positioning, and terminal dimensions. Standard pipes are not TTYs, causing programs like `vim` or `top` to fall back to degraded output or refuse to run; a PTY master/slave pair (or Windows ConPTY) emulates a real terminal and forwards resize events (`SIGWINCH` / `ResizePseudoConsole`).
+
+---
+
+## Week 8 — Interactive Line Editor
+
+### Design & Trade-offs
+We evaluated `github.com/reeflective/readline` vs `github.com/chzyer/readline` and chose `github.com/reeflective/readline` (`v1.3.0`) because it provides first-class hooks for live `SyntaxHighlighter`, categorized `Completer` menus, `AcceptMultiline` continuation, custom `History` sources, and `Ctrl-R` search with active maintenance and cross-platform Windows/Unix support—whereas `chzyer/readline` lacks live syntax highlighting and categorized completions. All completion (`Completer.Complete`), highlighting (`Highlighter.Highlight`), history deduplication (`PersistentHistory`), multi-line detection (`NeedsContinuation`), and `.git/HEAD` prompt rendering (`RenderPrompt`) are implemented as pure, UI-independent components tested independently of the terminal UI, with plain `bufio.Reader` fallback when stdin is not a TTY.
+
+### Interview Questions & Answers
+
+1. **Why read `.git/HEAD` directly in Go instead of shelling out to `git rev-parse --abbrev-ref HEAD` on every prompt?**
+   Prompt rendering runs on every single Enter keystroke. Spawning a `git` subprocess takes tens of milliseconds (especially on Windows) and adds process creation overhead even in non-git directories, whereas walking up parent directories to read `.git/HEAD` takes microseconds and handles both normal branches (`ref: refs/heads/...`), detached HEADs, and `.git` worktree pointer files (`gitdir: ...`).
+
+2. **Why must `SyntaxHighlighter` preserve exact non-ANSI characters and whitespace offsets?**
+   Terminal line editors track cursor position against the underlying `[]rune` buffer; inserting ANSI SGR escape sequences (`\x1b[...m`) is safe only when the visible characters and spacing match the input buffer 1:1. Stripping ANSI sequences from `Highlight(line)` must equal `line` identically.
+
+3. **Why decouple completion and highlighting from the terminal UI?**
+   Testing raw TTY escape sequences and keystrokes requires fragile PTY harnesses, whereas decoupling `Completer.Complete` and `Highlighter.Highlight` into pure functions enables fast, deterministic unit tests across Linux, macOS, and Windows CI runners.
