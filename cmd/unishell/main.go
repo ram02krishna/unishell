@@ -2,23 +2,18 @@
 package main
 
 import (
-	"bufio"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"runtime"
-	"strings"
 	"sync"
 
 	"github.com/ram02krishna/unishell/internal/builtins"
 	"github.com/ram02krishna/unishell/internal/executor"
 	"github.com/ram02krishna/unishell/internal/jobs"
+	"github.com/ram02krishna/unishell/internal/repl"
 	"github.com/ram02krishna/unishell/internal/translate"
 )
-
-const defaultPrompt = "unishell> "
 
 type fgCancelState struct {
 	mu     sync.Mutex
@@ -55,62 +50,13 @@ func main() {
 	jobs.ConfigureShellSignals(fg.Cancel)
 
 	exec := executor.New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
-	code := runREPLWithCancel(context.Background(), os.Stdin, os.Stdout, os.Stderr, defaultPrompt, exec, fg)
+	code := repl.Run(context.Background(), repl.Config{
+		Executor:           exec,
+		In:                 os.Stdin,
+		Out:                os.Stdout,
+		Err:                os.Stderr,
+		OnForegroundCancel: fg.Set,
+	})
 	exec.Env.Jobs().KillAll()
 	os.Exit(code)
-}
-
-func runREPL(ctx context.Context, in io.Reader, out, errOut io.Writer, prompt string, exec *executor.Executor) int {
-	return runREPLWithCancel(ctx, in, out, errOut, prompt, exec, &fgCancelState{})
-}
-
-func runREPLWithCancel(ctx context.Context, in io.Reader, out, errOut io.Writer, prompt string, exec *executor.Executor, fg *fgCancelState) int {
-	if exec == nil {
-		exec = executor.New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
-	}
-	reader := bufio.NewReader(in)
-	streams := builtins.IO{
-		In:  in,
-		Out: out,
-		Err: errOut,
-	}
-
-	for {
-		tbl := exec.Env.Jobs()
-		jobs.ReapChildren(tbl)
-		for _, doneJob := range tbl.PruneDone() {
-			if prompt != "" {
-				fmt.Fprintf(out, "[%d] Done     %s\n", doneJob.ID, doneJob.Command)
-			}
-		}
-
-		if prompt != "" {
-			fmt.Fprint(out, prompt)
-		}
-
-		line, err := reader.ReadString('\n')
-		if len(strings.TrimSpace(line)) > 0 {
-			fgCtx, cancel := context.WithCancel(ctx)
-			fg.Set(cancel)
-			_, evalErr := exec.Eval(fgCtx, line, streams)
-			fg.Set(nil)
-			cancel()
-
-			if evalErr != nil {
-				fmt.Fprintf(errOut, "unishell: %v\n", evalErr)
-				exec.Env.SetLastExitCode(2)
-			}
-			if exitCode, requested := exec.Env.ExitStatus(); requested {
-				return exitCode
-			}
-		}
-
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return exec.Env.LastExitCode()
-			}
-			fmt.Fprintf(errOut, "unishell: read error: %v\n", err)
-			return 1
-		}
-	}
 }
