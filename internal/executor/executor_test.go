@@ -277,6 +277,103 @@ func TestExecuteNativeBuiltinsInPipelines(t *testing.T) {
 	}
 }
 
+func TestExecuteCrossDialectEquivalence(t *testing.T) {
+	workDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(workDir, ".hidden"), []byte("secret\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(workDir, "alpha.txt"), []byte("Hello Error\nhello ok\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(workDir, "beta.go"), []byte("package beta\n"), 0o644)
+
+	dirArg := filepath.ToSlash(workDir)
+	fileArg := filepath.ToSlash(filepath.Join(workDir, "alpha.txt"))
+
+	t.Run("same listing task across all four dialects produces identical output", func(t *testing.T) {
+		commands := map[string]string{
+			"bash":       fmt.Sprintf(`ls -a %q`, dirArg),
+			"mac":        fmt.Sprintf(`ls -a %q`, dirArg),
+			"cmd":        fmt.Sprintf(`dir /w /a %q`, dirArg),
+			"powershell": fmt.Sprintf(`Get-ChildItem -Force %q`, dirArg),
+		}
+
+		var baseline string
+		for dial, script := range commands {
+			ex := New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
+			var out, errBuf bytes.Buffer
+			code, err := ex.Eval(context.Background(), script, builtins.IO{Out: &out, Err: &errBuf})
+			if err != nil || code != 0 {
+				t.Fatalf("%s failed: code=%d err=%v stderr=%q", dial, code, err, errBuf.String())
+			}
+			if baseline == "" {
+				baseline = out.String()
+			} else if out.String() != baseline {
+				t.Fatalf("%s output differed:\ngot:\n%s\nwant:\n%s", dial, out.String(), baseline)
+			}
+		}
+	})
+
+	t.Run("same search task across bash, mac, cmd, and powershell produces identical output", func(t *testing.T) {
+		commands := map[string]string{
+			"bash":       fmt.Sprintf(`grep -i error %q`, fileArg),
+			"mac":        fmt.Sprintf(`grep -i error %q`, fileArg),
+			"cmd":        fmt.Sprintf(`findstr /i error %q`, fileArg),
+			"powershell": fmt.Sprintf(`Select-String -Pattern error -Path %q`, fileArg),
+		}
+
+		var baseline string
+		for dial, script := range commands {
+			ex := New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
+			var out, errBuf bytes.Buffer
+			code, err := ex.Eval(context.Background(), script, builtins.IO{Out: &out, Err: &errBuf})
+			if err != nil || code != 0 {
+				t.Fatalf("%s failed: code=%d err=%v stderr=%q", dial, code, err, errBuf.String())
+			}
+			if baseline == "" {
+				baseline = out.String()
+			} else if out.String() != baseline {
+				t.Fatalf("%s output differed:\ngot:\n%s\nwant:\n%s", dial, out.String(), baseline)
+			}
+		}
+	})
+
+	t.Run("dialect override and cmd cd with no args maps to pwd", func(t *testing.T) {
+		ex := New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
+		var out, errBuf bytes.Buffer
+		code, err := ex.Eval(context.Background(), "dialect cmd && cd", builtins.IO{Out: &out, Err: &errBuf})
+		if err != nil || code != 0 {
+			t.Fatalf("dialect cmd && cd failed: code=%d err=%v stderr=%q", code, err, errBuf.String())
+		}
+		if !strings.Contains(out.String(), "dialect: cmd") {
+			t.Fatalf("expected dialect output, got %q", out.String())
+		}
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		if len(lines) < 2 || lines[1] == "" {
+			t.Fatalf("expected pwd output from cmd cd with no args, got %q", out.String())
+		}
+	})
+
+	t.Run("explain and macOS-only unsupported failure", func(t *testing.T) {
+		ex := New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
+		var out, errBuf bytes.Buffer
+		code, err := ex.Eval(context.Background(), "explain dir /a", builtins.IO{Out: &out, Err: &errBuf})
+		if err != nil || code != 0 {
+			t.Fatalf("explain failed: code=%d err=%v stderr=%q", code, err, errBuf.String())
+		}
+		if !strings.Contains(out.String(), "Canonical:  ls -a") || !strings.Contains(out.String(), "powershell: Get-ChildItem -Force") {
+			t.Fatalf("unexpected explain output:\n%s", out.String())
+		}
+
+		if runtime.GOOS != "darwin" {
+			var macOut, macErr bytes.Buffer
+			code, err = ex.Eval(context.Background(), "osascript -e beep", builtins.IO{Out: &macOut, Err: &macErr})
+			if err != nil || code == 0 {
+				t.Fatalf("expected non-zero exit for osascript on %s, got code=%d err=%v", runtime.GOOS, code, err)
+			}
+			if !strings.Contains(macErr.String(), "macOS only") {
+				t.Fatalf("expected 'macOS only' error, got %q", macErr.String())
+			}
+		}
+	})
+}
+
 func TestExecuteAndOrAndList(t *testing.T) {
 	ex, _ := newTestExecutor(t, nil)
 

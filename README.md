@@ -10,22 +10,23 @@ Switching between Linux, macOS, and Windows shouldn't mean memorizing four sets 
 - Native Go builtins (`ls`, `cat`, `cp`, `mv`, `rm`, `grep`, `find`, `ps`, `kill`, and more) with deterministic output on every OS
 - Explicit handling of macOS BSD userland differences and macOS-only commands (see [docs/macos-commands.md](docs/macos-commands.md))
 
-## Current Status (Week 4 — Native Cross-Platform Builtins)
+## Current Status (Week 5 — Four-Dialect Layer & `explain` MVP)
 
 Implemented:
 - Project layout (`cmd/unishell` and `internal/{lexer,parser,dialect,translate,executor,builtins,proc,pty,jobs,repl,plugin}`)
-- Bash-style lexer (`internal/lexer`) for words, operators (`|`, `||`, `&`, `&&`, `;`, `>`, `>>`, `<`, `2>`, `2>&1`), quotes, escapes, comments, variables (`$VAR`, `${VAR}`, `$?`), and `$(...)`
-- Recursive-descent parser (`internal/parser`) producing `List`, `AndOr`, `Pipeline`, `Simple`, and `Redir` AST nodes with `FuzzParse`
-- AST executor (`internal/executor`) running concurrent `os.Pipe` pipelines, redirections, and expansions (`$VAR`, `~`, `filepath.Glob`, `$(...)`)
-- Native Go builtins (`internal/builtins`) with `--help`, normalized forward-slash output, line-ending normalization, GNU vs BSD dialect flag switching, and golden tests:
-  - Session/debug: `cd`, `pwd`, `exit`, `export`, `ast`, `echo` (`-n`)
-  - Filesystem: `ls` (`-laRh`, `-G`/`--color`), `cat`, `cp` (`-r`), `mv`, `rm` (`-rf`), `mkdir` (`-p`), `touch`, `stat` (`-c`/`-f`)
-  - Text/utilities: `head` (`-n`), `tail` (`-n`, `-f`), `wc` (`-lwc`), `grep` (`-invr`), `find` (`-name`, `-type`), `sort` (`-rnuf`), `uniq` (`-cdui`), `date` (`-d`/`-v`, `+FORMAT`), `sed` (`s///`, `-i`), `xargs` (`-r`, `-n`)
+- Bash-style lexer (`internal/lexer`) and recursive-descent parser (`internal/parser`) with `FuzzParse`
+- AST executor (`internal/executor`) running concurrent `os.Pipe` pipelines, redirections (`>`, `>>`, `<`, `2>`, `2>&1`), and expansions (`$VAR`, `~`, `filepath.Glob`, `$(...)`)
+- Native Go builtins (`internal/builtins`) with `--help`, normalized forward-slash output, line-ending normalization, and GNU vs BSD dialect flag switching
+- Four-dialect detection & translation (`internal/dialect`, `internal/translate`):
+  - `bash` (Linux/GNU), `mac` (macOS/BSD), `cmd` (`dir`, `type`, `copy`, `move`, `del`, `md`, `findstr`, `cd` no-arg, `echo`, `cls`), and `powershell` (`Get-ChildItem`, `Get-Content`, `Copy-Item`, `Move-Item`, `Remove-Item`, `New-Item -ItemType Directory`, `Select-String`, `Get-Location`, `Write-Output`, `Clear-Host`)
+  - Override via `dialect bash|mac|cmd|powershell|auto`
+  - `explain <command>` builtin and `unishell --explain <command>` CLI flag showing canonical invocation and all four dialects
+  - macOS-only command layer (`internal/dialect/mac`) running natively on macOS, mapping to Linux/Windows equivalents with a one-line note, or failing with `"macOS only"` when no equivalent exists
 - Cross-platform GitHub Actions CI matrix (`ubuntu-latest` with `-race`, `macos-latest`, `windows-latest`)
 
 ## Planned Features
 
-- **Week 5**: Four-dialect translation layer, macOS-only command mappings, and `explain` mode (`v0.1.0`)
+- **Week 6**: Process & network builtins (`ps`, `kill`, `df`, `du`, `uptime`, `whoami`, `hostname`, `env`, `netinfo`) and `internal/proc` (`gopsutil`)
 - **Week 6–12**: System/process commands (`ps`, `kill`), job control & PTY, interactive line editor (`v0.2.0`), scripting (`~/.unishrc`), out-of-process plugins, SSH remote mode, safety guardrails, benchmarks, and `v1.0.0` release
 
 ## Build & Test

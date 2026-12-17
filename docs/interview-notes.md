@@ -69,3 +69,21 @@ All filesystem and text builtins live in `internal/builtins` behind the `Command
 
 3. **How does `xargs` invoke builtins in-process without creating a circular dependency with `internal/executor`?**
    `internal/executor` already imports `internal/builtins`, so `internal/builtins` cannot import `internal/executor`. Instead, `xargsCommand` holds a pointer to `*Registry`: it resolves builtins directly via `reg.Lookup` (running them with `IO.Out`/`IO.Err`) and falls back to `exec.CommandContext` with `env.Environ()` for external binaries.
+
+---
+
+## Week 5 — Dialect Layer and `--explain`
+
+### Design & Trade-offs
+`internal/dialect` separates dialect detection (`Detect`) from command/flag translation (`internal/translate`) and macOS-only fallback resolution (`internal/dialect/mac`). Every dialect front-end compiles down to a single canonical `builtins.Invocation{Cmd, Args, Flags}`, so `ls -a`, `dir /w /a`, and `Get-ChildItem -Force` execute through the exact same native Go `ls` builtin and produce identical output on Linux, macOS, and Windows. Rather than silently ignoring unknown flags in `cmd` or `powershell` commands, `translate` validates dialect flags explicitly and returns a descriptive error—trading strictness for predictable cross-platform behavior and honest `explain` output.
+
+### Interview Questions & Answers
+
+1. **Why translate all four dialects into a canonical `Invocation` instead of implementing separate execution engines per dialect?**
+   A single canonical `Invocation` keeps `executor` and `builtins` dialect-agnostic: pipelines, redirections, and native builtins only have to be implemented and tested once, while each dialect front-end is a pure, easily unit-tested mapping function.
+
+2. **How does `auto` mode resolve ambiguous commands like `ls` or `cat` without breaking scripts?**
+   Unambiguous words (`dir`, `findstr`, `Get-ChildItem`, `pbcopy`, `sw_vers`) route directly to `cmd`, `powershell`, or `mac`. Ambiguous Unix commands (`ls`, `cat`, `sed`, `stat`, `date`, `find`, `head`, `xargs`) fall back to `NativeForOS(runtime.GOOS)` (`mac` on Darwin, `bash` on Linux/Windows), and users can override anytime with `dialect <mode>`.
+
+3. **How are macOS-only commands tested on Linux and Windows without running macOS binaries?**
+   `internal/dialect/mac.Resolve(hostOS, args, lookPath)` is a pure function parameterized by `hostOS` and a binary lookup callback. Unit tests verify native Darwin plans, Linux/Windows equivalent mappings (`pbcopy -> clip`, `sw_vers -> ver`), and `"macOS only"` errors (`osascript`, `hdiutil`, `codesign`) on every OS, while CI runs end-to-end execution across all three OS runners.
