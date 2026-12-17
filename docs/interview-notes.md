@@ -105,3 +105,21 @@ All filesystem and text builtins live in `internal/builtins` behind the `Command
 
 3. **Why do `ps` and `kill` tests spawn a temporary helper binary instead of inspecting or killing real OS processes?**
    System processes vary across CI images and killing arbitrary processes is destructive and flaky. Spawning a dedicated `prochelper`/`sleeper` child process gives deterministic PID, name, CPU%, and memory verification and safe termination testing on every OS.
+
+---
+
+## Week 7 — Job Control and PTY
+
+### Design & Trade-offs
+`internal/jobs` tracks job IDs and states (`running`, `stopped`, `done`) behind a mutex-protected `Table`, isolating Unix process groups/`tcsetpgrp`/`Wait4(WUNTRACED)` (`jobs_unix.go`) from Windows Job Objects (`jobs_windows.go`). On Unix interactive TTYs, waiting via `Wait4` with `WUNTRACED` is essential because Go's standard `cmd.Wait()` blocks on `SIGTSTP`-stopped children instead of returning control to the shell. `internal/pty` uses `github.com/creack/pty` on Unix (`SIGWINCH` forwarding) and Windows ConPTY (`CreatePseudoConsole` + `ResizePseudoConsole` via `golang.org/x/sys/windows`), trading a small dimension-polling loop on Windows for zero CGo dependencies.
+
+### Interview Questions & Answers
+
+1. **Why can't `cmd.Wait()` be used when supporting `Ctrl-Z` (`SIGTSTP`) job control on Unix?**
+   `os/exec.Cmd.Wait()` waits for process termination without `WUNTRACED`. When the user presses `Ctrl-Z`, the foreground process group stops rather than exiting, so `cmd.Wait()` would hang until `SIGCONT` arrives—preventing the shell from reclaiming the terminal via `tcsetpgrp` and printing the prompt.
+
+2. **Why does UniShell use Windows Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) for jobs on Windows?**
+   Windows does not have Unix process groups (`kill(-pgid, sig)`). Assigning a spawned process to a Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` ensures that terminating or closing the job kills both the direct child and any grandchildren it spawned.
+
+3. **Why is a pseudo-terminal (PTY / ConPTY) required for `vim`, `ssh`, or `top` instead of standard `os.Pipe` stdio?**
+   Interactive programs call `isatty()` / `tcgetattr()` / console mode APIs to enable raw keystroke input, cursor positioning, and terminal dimensions. Standard pipes are not TTYs, causing programs like `vim` or `top` to fall back to degraded output or refuse to run; a PTY master/slave pair (or Windows ConPTY) emulates a real terminal and forwards resize events (`SIGWINCH` / `ResizePseudoConsole`).
