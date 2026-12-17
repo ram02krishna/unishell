@@ -74,6 +74,10 @@ func main() {
 			}
 		}
 		time.Sleep(time.Duration(ms) * time.Millisecond)
+	case "ready-sleep":
+		fmt.Println("ready")
+		_ = os.Stdout.Sync()
+		time.Sleep(30 * time.Second)
 	case "echo-args":
 		for i, a := range args {
 			fmt.Printf("%d:%s\n", i, a)

@@ -241,6 +241,61 @@ var catalog = map[string]commandSpec{
 	"codesign": {
 		hint: "macOS Mach-O code signing is only supported on macOS",
 	},
+	"vm_stat": {
+		linuxDesc: "vmstat",
+		cmdDesc:   "systeminfo",
+		psDesc:    "Get-CimInstance Win32_OperatingSystem",
+		linux: func(args []string, _ func(string) (string, error)) (string, []string, string) {
+			return "vmstat", args, "vmstat"
+		},
+		windows: func(_ []string) (string, []string, string) {
+			return "systeminfo", nil, "systeminfo"
+		},
+	},
+	"top": {
+		linuxDesc: "top -b -n 1",
+		cmdDesc:   "tasklist",
+		psDesc:    "Get-Process",
+		linux: func(args []string, _ func(string) (string, error)) (string, []string, string) {
+			return "top", []string{"-b", "-n", "1"}, "top -b -n 1"
+		},
+		windows: func(_ []string) (string, []string, string) {
+			return "tasklist", nil, "tasklist"
+		},
+	},
+	"netstat": {
+		linuxDesc: "ip route",
+		cmdDesc:   "route print",
+		psDesc:    "Get-NetRoute",
+		linux: func(_ []string, _ func(string) (string, error)) (string, []string, string) {
+			return "ip", []string{"route"}, "ip route"
+		},
+		windows: func(_ []string) (string, []string, string) {
+			return "route", []string{"print"}, "route print"
+		},
+	},
+	"sysctl": {
+		linuxDesc: "sysctl",
+		cmdDesc:   "systeminfo",
+		psDesc:    "Get-ComputerInfo",
+		linux: func(args []string, _ func(string) (string, error)) (string, []string, string) {
+			return "sysctl", args, "sysctl"
+		},
+		windows: func(_ []string) (string, []string, string) {
+			return "systeminfo", nil, "systeminfo"
+		},
+	},
+	"lsof": {
+		linuxDesc: "lsof",
+		cmdDesc:   "openfiles",
+		psDesc:    "Get-Process",
+		linux: func(args []string, _ func(string) (string, error)) (string, []string, string) {
+			return "lsof", args, "lsof"
+		},
+		windows: func(args []string) (string, []string, string) {
+			return "openfiles", args, "openfiles"
+		},
+	},
 }
 
 // IsMacOnly reports whether cmd is a macOS-specific command handled by this package.

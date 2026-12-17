@@ -18,39 +18,50 @@ type cmdMapping struct {
 }
 
 var cmdDispatch = map[string]string{
-	"dir":     "ls",
-	"type":    "cat",
-	"copy":    "cp",
-	"move":    "mv",
-	"del":     "rm",
-	"erase":   "rm",
-	"md":      "mkdir",
-	"findstr": "grep",
-	"cls":     "clear",
-	"echo.":   "echo",
+	"dir":      "ls",
+	"type":     "cat",
+	"copy":     "cp",
+	"move":     "mv",
+	"del":      "rm",
+	"erase":    "rm",
+	"md":       "mkdir",
+	"findstr":  "grep",
+	"cls":      "clear",
+	"echo.":    "echo",
+	"tasklist": "ps",
+	"taskkill": "kill",
+	"ipconfig": "netinfo",
+	"whoami":   "whoami",
+	"hostname": "hostname",
 }
 
 var psDispatch = map[string]string{
-	"get-childitem": "ls",
-	"gci":           "ls",
-	"get-content":   "cat",
-	"gc":            "cat",
-	"copy-item":     "cp",
-	"cpi":           "cp",
-	"move-item":     "mv",
-	"mi":            "mv",
-	"remove-item":   "rm",
-	"ri":            "rm",
-	"new-item":      "mkdir",
-	"ni":            "mkdir",
-	"select-string": "grep",
-	"sls":           "grep",
-	"get-location":  "pwd",
-	"gl":            "pwd",
-	"set-location":  "cd",
-	"sl":            "cd",
-	"write-output":  "echo",
-	"clear-host":    "clear",
+	"get-childitem":        "ls",
+	"gci":                  "ls",
+	"get-content":          "cat",
+	"gc":                   "cat",
+	"copy-item":            "cp",
+	"cpi":                  "cp",
+	"move-item":            "mv",
+	"mi":                   "mv",
+	"remove-item":          "rm",
+	"ri":                   "rm",
+	"new-item":             "mkdir",
+	"ni":                   "mkdir",
+	"select-string":        "grep",
+	"sls":                  "grep",
+	"get-location":         "pwd",
+	"gl":                   "pwd",
+	"set-location":         "cd",
+	"sl":                   "cd",
+	"write-output":         "echo",
+	"clear-host":           "clear",
+	"get-process":          "ps",
+	"gps":                  "ps",
+	"stop-process":         "kill",
+	"spps":                 "kill",
+	"get-netipconfiguration": "netinfo",
+	"get-psdrive":          "df",
 }
 
 // Translate converts a dialect-specific command invocation into a canonical
@@ -64,12 +75,11 @@ func Translate(d dialect.Dialect, args []string) (builtins.Invocation, error) {
 	rest := args[1:]
 
 	switch d {
-	case dialect.Bash, dialect.Mac, dialect.Auto, "":
-		return builtins.Invocation{
-			Cmd:   rawCmd,
-			Args:  append([]string(nil), rest...),
-			Flags: map[string]string{},
-		}, nil
+	case dialect.Bash, dialect.Auto, "":
+		return translateBash(rawCmd, rest)
+
+	case dialect.Mac:
+		return translateMac(rawCmd, rest)
 
 	case dialect.Cmd:
 		return translateCmd(rawCmd, rest)
@@ -79,6 +89,33 @@ func Translate(d dialect.Dialect, args []string) (builtins.Invocation, error) {
 
 	default:
 		return builtins.Invocation{}, fmt.Errorf("unsupported dialect %q", d)
+	}
+}
+
+func translateBash(rawCmd string, args []string) (builtins.Invocation, error) {
+	switch rawCmd {
+	case "ifconfig":
+		return builtins.Invocation{Cmd: "netinfo", Args: append([]string(nil), args...), Flags: map[string]string{}}, nil
+	case "ip":
+		if len(args) > 0 && (args[0] == "addr" || args[0] == "address" || args[0] == "a") {
+			return builtins.Invocation{Cmd: "netinfo", Args: append([]string(nil), args[1:]...), Flags: map[string]string{}}, nil
+		}
+		return builtins.Invocation{Cmd: rawCmd, Args: append([]string(nil), args...), Flags: map[string]string{}}, nil
+	default:
+		return builtins.Invocation{Cmd: rawCmd, Args: append([]string(nil), args...), Flags: map[string]string{}}, nil
+	}
+}
+
+func translateMac(rawCmd string, args []string) (builtins.Invocation, error) {
+	switch rawCmd {
+	case "ifconfig":
+		return builtins.Invocation{
+			Cmd:   "netinfo",
+			Args:  append([]string{"--bsd"}, args...),
+			Flags: map[string]string{"bsd": "true"},
+		}, nil
+	default:
+		return builtins.Invocation{Cmd: rawCmd, Args: append([]string(nil), args...), Flags: map[string]string{}}, nil
 	}
 }
 
@@ -97,6 +134,12 @@ func translateCmd(rawCmd string, args []string) (builtins.Invocation, error) {
 	}
 	if lower == "echo." {
 		return builtins.Invocation{Cmd: "echo", Args: nil, Flags: map[string]string{}}, nil
+	}
+	if lower == "set" {
+		if len(args) == 0 {
+			return builtins.Invocation{Cmd: "env", Flags: map[string]string{}}, nil
+		}
+		return builtins.Invocation{Cmd: "export", Args: append([]string(nil), args...), Flags: map[string]string{}}, nil
 	}
 
 	canonical, ok := cmdDispatch[lower]
@@ -121,6 +164,14 @@ func translateCmd(rawCmd string, args []string) (builtins.Invocation, error) {
 		return cmdFindstr(args)
 	case "clear":
 		return cmdNoFlags("cls", "clear", args)
+	case "ps":
+		return cmdTasklist(args)
+	case "kill":
+		return cmdTaskkill(args)
+	case "netinfo":
+		return cmdIpconfig(args)
+	case "whoami", "hostname":
+		return cmdNoFlags(lower, canonical, args)
 	default:
 		return builtins.Invocation{Cmd: canonical, Args: append([]string(nil), args...), Flags: map[string]string{}}, nil
 	}
@@ -363,9 +414,179 @@ func translatePowerShell(rawCmd string, args []string) (builtins.Invocation, err
 		return psWriteOutput(rawCmd, args)
 	case "clear":
 		return psNoFlags(rawCmd, "clear", args)
+	case "ps":
+		return psGetProcess(rawCmd, args)
+	case "kill":
+		return psStopProcess(rawCmd, args)
+	case "netinfo":
+		return psNetIPConfig(rawCmd, args)
+	case "df":
+		return psGetPSDrive(rawCmd, args)
 	default:
 		return builtins.Invocation{Cmd: canonical, Args: append([]string(nil), args...), Flags: map[string]string{}}, nil
 	}
+}
+
+func cmdTasklist(args []string) (builtins.Invocation, error) {
+	flags := map[string]string{}
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		low := strings.ToLower(a)
+		if isCmdFlag(a) {
+			switch low {
+			case "/v", "/nh":
+				flags[strings.TrimPrefix(low, "/")] = "true"
+			case "/fi":
+				if i+1 >= len(args) {
+					return builtins.Invocation{}, fmt.Errorf("cmd tasklist: /fi requires a filter")
+				}
+				i++
+				pos = append(pos, args[i])
+			default:
+				return builtins.Invocation{}, fmt.Errorf("cmd tasklist: unknown flag %q", a)
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return builtins.Invocation{Cmd: "ps", Args: pos, Flags: flags}, nil
+}
+
+func cmdTaskkill(args []string) (builtins.Invocation, error) {
+	flags := map[string]string{}
+	var outArgs []string
+	force := false
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		low := strings.ToLower(a)
+		if isCmdFlag(a) {
+			switch low {
+			case "/f":
+				force = true
+				flags["9"] = "true"
+			case "/pid", "/im":
+				if i+1 >= len(args) {
+					return builtins.Invocation{}, fmt.Errorf("cmd taskkill: %s requires a value", a)
+				}
+				i++
+				outArgs = append(outArgs, args[i])
+			case "/t":
+				flags["t"] = "true"
+			default:
+				return builtins.Invocation{}, fmt.Errorf("cmd taskkill: unknown flag %q", a)
+			}
+			continue
+		}
+		outArgs = append(outArgs, a)
+	}
+	if force {
+		outArgs = append([]string{"-9"}, outArgs...)
+	}
+	return builtins.Invocation{Cmd: "kill", Args: outArgs, Flags: flags}, nil
+}
+
+func cmdIpconfig(args []string) (builtins.Invocation, error) {
+	flags := map[string]string{}
+	var pos []string
+	for _, a := range args {
+		low := strings.ToLower(a)
+		if isCmdFlag(a) {
+			switch low {
+			case "/all":
+				flags["all"] = "true"
+			default:
+				return builtins.Invocation{}, fmt.Errorf("cmd ipconfig: unknown flag %q", a)
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return builtins.Invocation{Cmd: "netinfo", Args: pos, Flags: flags}, nil
+}
+
+func psGetProcess(cmdName string, args []string) (builtins.Invocation, error) {
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		low := strings.ToLower(a)
+		if strings.HasPrefix(low, "-") && len(low) > 1 {
+			if low == "-name" {
+				if i+1 >= len(args) {
+					return builtins.Invocation{}, fmt.Errorf("powershell %s: -Name requires a value", cmdName)
+				}
+				i++
+				pos = append(pos, args[i])
+				continue
+			}
+			return builtins.Invocation{}, fmt.Errorf("powershell %s: unknown flag %q", cmdName, a)
+		}
+		pos = append(pos, a)
+	}
+	return builtins.Invocation{Cmd: "ps", Args: pos, Flags: map[string]string{}}, nil
+}
+
+func psStopProcess(cmdName string, args []string) (builtins.Invocation, error) {
+	flags := map[string]string{}
+	var outArgs []string
+	force := false
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		low := strings.ToLower(a)
+		if strings.HasPrefix(low, "-") && len(low) > 1 {
+			switch low {
+			case "-id", "-name":
+				if i+1 >= len(args) {
+					return builtins.Invocation{}, fmt.Errorf("powershell %s: %s requires a value", cmdName, a)
+				}
+				i++
+				outArgs = append(outArgs, args[i])
+			case "-force":
+				force = true
+				flags["9"] = "true"
+			default:
+				return builtins.Invocation{}, fmt.Errorf("powershell %s: unknown flag %q", cmdName, a)
+			}
+			continue
+		}
+		outArgs = append(outArgs, a)
+	}
+	if force {
+		outArgs = append([]string{"-9"}, outArgs...)
+	}
+	return builtins.Invocation{Cmd: "kill", Args: outArgs, Flags: flags}, nil
+}
+
+func psNetIPConfig(cmdName string, args []string) (builtins.Invocation, error) {
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		low := strings.ToLower(a)
+		if strings.HasPrefix(low, "-") && len(low) > 1 {
+			if low == "-interfacealias" {
+				if i+1 >= len(args) {
+					return builtins.Invocation{}, fmt.Errorf("powershell %s: -InterfaceAlias requires a value", cmdName)
+				}
+				i++
+				pos = append(pos, args[i])
+				continue
+			}
+			return builtins.Invocation{}, fmt.Errorf("powershell %s: unknown flag %q", cmdName, a)
+		}
+		pos = append(pos, a)
+	}
+	return builtins.Invocation{Cmd: "netinfo", Args: pos, Flags: map[string]string{}}, nil
+}
+
+func psGetPSDrive(cmdName string, args []string) (builtins.Invocation, error) {
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			return builtins.Invocation{}, fmt.Errorf("powershell %s: unknown flag %q", cmdName, a)
+		}
+	}
+	return builtins.Invocation{Cmd: "df", Args: []string{"-h"}, Flags: map[string]string{"h": "true"}}, nil
 }
 
 func psNoFlags(cmdName, canonical string, args []string) (builtins.Invocation, error) {

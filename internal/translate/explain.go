@@ -217,6 +217,59 @@ func renderEquivalents(inv builtins.Invocation) map[dialect.Dialect]string {
 			dialect.Cmd:        "cls",
 			dialect.PowerShell: "Clear-Host",
 		}
+	case "ps":
+		psCmd := "Get-Process"
+		if len(pos) > 0 {
+			psCmd += " -Name " + pos[0]
+		}
+		return map[dialect.Dialect]string{
+			dialect.Bash:       formatInvocation(inv),
+			dialect.Mac:        "ps aux" + posSuffix,
+			dialect.Cmd:        "tasklist" + posSuffix,
+			dialect.PowerShell: psCmd,
+		}
+	case "kill":
+		cmdKill := "taskkill"
+		psKill := "Stop-Process"
+		if len(pos) > 0 {
+			cmdKill += " /pid " + pos[0]
+			psKill += " -Id " + pos[0]
+		}
+		if hasFlag(flags, "-9") {
+			cmdKill += " /f"
+			psKill += " -Force"
+		}
+		return map[dialect.Dialect]string{
+			dialect.Bash:       formatInvocation(inv),
+			dialect.Mac:        formatInvocation(inv),
+			dialect.Cmd:        cmdKill,
+			dialect.PowerShell: psKill,
+		}
+	case "df":
+		return map[dialect.Dialect]string{
+			dialect.Bash:       formatInvocation(inv),
+			dialect.Mac:        formatInvocation(inv),
+			dialect.Cmd:        "wmic logicaldisk get size,freespace,caption",
+			dialect.PowerShell: "Get-PSDrive",
+		}
+	case "env":
+		return map[dialect.Dialect]string{
+			dialect.Bash:       "env",
+			dialect.Mac:        "env",
+			dialect.Cmd:        "set",
+			dialect.PowerShell: "Get-ChildItem Env:",
+		}
+	case "netinfo":
+		return map[dialect.Dialect]string{
+			dialect.Bash:       "ip addr",
+			dialect.Mac:        "ifconfig",
+			dialect.Cmd:        "ipconfig",
+			dialect.PowerShell: "Get-NetIPConfiguration",
+		}
+	case "whoami":
+		return simpleEquiv(inv, "whoami", "whoami", "whoami", "whoami")
+	case "hostname":
+		return simpleEquiv(inv, "hostname", "hostname", "hostname", "hostname")
 	default:
 		text := formatInvocation(inv)
 		return map[dialect.Dialect]string{
