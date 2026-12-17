@@ -102,7 +102,10 @@ func isPowerShellCommand(lower string) bool {
 		"set-location", "sl",
 		"write-output",
 		"clear-host",
-		"get-process", "stop-process", "get-netipconfiguration", "get-psdrive":
+		"get-process", "gps",
+		"stop-process", "spps",
+		"get-netipconfiguration",
+		"get-psdrive":
 		return true
 	default:
 		return false
@@ -113,7 +116,7 @@ func isMacOnlyCommand(lower string) bool {
 	switch lower {
 	case "open", "pbcopy", "pbpaste", "say", "caffeinate", "sw_vers",
 		"system_profiler", "diskutil", "launchctl", "defaults", "networksetup",
-		"scutil", "pmset", "mdfind", "osascript", "hdiutil", "codesign":
+		"scutil", "pmset", "mdfind", "osascript", "hdiutil", "codesign", "vm_stat":
 		return true
 	default:
 		return false

@@ -84,6 +84,32 @@ func TestTranslateAllMappingsAndErrors(t *testing.T) {
 		{name: "cmd cls unknown flag", dialect: dialect.Cmd, args: []string{"cls", "/x"}, wantErr: "unknown flag"},
 		{name: "ps Clear-Host", dialect: dialect.PowerShell, args: []string{"Clear-Host"}, wantCmd: "clear"},
 		{name: "ps Clear-Host unknown flag", dialect: dialect.PowerShell, args: []string{"Clear-Host", "-Bad"}, wantErr: "unknown flag"},
+
+		// Week 6 system & network mappings
+		{name: "cmd tasklist", dialect: dialect.Cmd, args: []string{"tasklist"}, wantCmd: "ps"},
+		{name: "cmd tasklist /fi", dialect: dialect.Cmd, args: []string{"tasklist", "/fi", "helper"}, wantCmd: "ps", wantArgs: []string{"helper"}},
+		{name: "cmd tasklist unknown flag", dialect: dialect.Cmd, args: []string{"tasklist", "/z"}, wantErr: "unknown flag"},
+		{name: "cmd taskkill /pid /f", dialect: dialect.Cmd, args: []string{"taskkill", "/pid", "123", "/f"}, wantCmd: "kill", wantArgs: []string{"-9", "123"}},
+		{name: "cmd taskkill /im", dialect: dialect.Cmd, args: []string{"taskkill", "/im", "helper"}, wantCmd: "kill", wantArgs: []string{"helper"}},
+		{name: "cmd taskkill unknown flag", dialect: dialect.Cmd, args: []string{"taskkill", "/bad"}, wantErr: "unknown flag"},
+		{name: "cmd ipconfig", dialect: dialect.Cmd, args: []string{"ipconfig", "/all"}, wantCmd: "netinfo"},
+		{name: "cmd ipconfig unknown flag", dialect: dialect.Cmd, args: []string{"ipconfig", "/bad"}, wantErr: "unknown flag"},
+		{name: "cmd set no args", dialect: dialect.Cmd, args: []string{"set"}, wantCmd: "env"},
+		{name: "cmd set assignment", dialect: dialect.Cmd, args: []string{"set", "FOO=bar"}, wantCmd: "export", wantArgs: []string{"FOO=bar"}},
+		{name: "cmd whoami", dialect: dialect.Cmd, args: []string{"whoami"}, wantCmd: "whoami"},
+		{name: "cmd hostname", dialect: dialect.Cmd, args: []string{"hostname"}, wantCmd: "hostname"},
+
+		{name: "ps Get-Process", dialect: dialect.PowerShell, args: []string{"Get-Process", "-Name", "helper"}, wantCmd: "ps", wantArgs: []string{"helper"}},
+		{name: "ps Get-Process unknown flag", dialect: dialect.PowerShell, args: []string{"Get-Process", "-Bad"}, wantErr: "unknown flag"},
+		{name: "ps Stop-Process -Id -Force", dialect: dialect.PowerShell, args: []string{"Stop-Process", "-Id", "99", "-Force"}, wantCmd: "kill", wantArgs: []string{"-9", "99"}},
+		{name: "ps Stop-Process -Name", dialect: dialect.PowerShell, args: []string{"Stop-Process", "-Name", "helper"}, wantCmd: "kill", wantArgs: []string{"helper"}},
+		{name: "ps Stop-Process unknown flag", dialect: dialect.PowerShell, args: []string{"Stop-Process", "-Bad"}, wantErr: "unknown flag"},
+		{name: "ps Get-NetIPConfiguration", dialect: dialect.PowerShell, args: []string{"Get-NetIPConfiguration"}, wantCmd: "netinfo"},
+		{name: "ps Get-PSDrive", dialect: dialect.PowerShell, args: []string{"Get-PSDrive"}, wantCmd: "df", wantArgs: []string{"-h"}},
+
+		{name: "bash ifconfig", dialect: dialect.Bash, args: []string{"ifconfig"}, wantCmd: "netinfo"},
+		{name: "bash ip addr", dialect: dialect.Bash, args: []string{"ip", "addr"}, wantCmd: "netinfo"},
+		{name: "mac ifconfig BSD output", dialect: dialect.Mac, args: []string{"ifconfig"}, wantCmd: "netinfo", wantArgs: []string{"--bsd"}},
 	}
 
 	for _, tc := range tests {

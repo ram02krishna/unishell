@@ -87,3 +87,21 @@ All filesystem and text builtins live in `internal/builtins` behind the `Command
 
 3. **How are macOS-only commands tested on Linux and Windows without running macOS binaries?**
    `internal/dialect/mac.Resolve(hostOS, args, lookPath)` is a pure function parameterized by `hostOS` and a binary lookup callback. Unit tests verify native Darwin plans, Linux/Windows equivalent mappings (`pbcopy -> clip`, `sw_vers -> ver`), and `"macOS only"` errors (`osascript`, `hdiutil`, `codesign`) on every OS, while CI runs end-to-end execution across all three OS runners.
+
+---
+
+## Week 6 — Process and Network Commands
+
+### Design & Trade-offs
+`internal/proc` isolates OS-specific process inspection and termination (`proc_linux.go`, `proc_darwin.go`, `proc_windows.go`) while delegating cross-platform process, disk, host, load, and network collection to `github.com/shirou/gopsutil/v4`. Because macOS has no `/proc` and restricted system PIDs can return permission errors for individual attributes via `sysctl`/`libproc`, `enrichProcess` handles per-field errors gracefully (with `Exe()` fallback for process names on Darwin) rather than failing the whole `ps` listing. For `kill`, PID arguments signal/terminate directly while name-based kills prompt for confirmation on `IO.In` so typos cannot silently kill multiple matching processes.
+
+### Interview Questions & Answers
+
+1. **Why add `github.com/shirou/gopsutil/v4` instead of parsing `/proc` directly in pure Go stdlib?**
+   Only Linux exposes `/proc`; macOS relies on `sysctl`/`libproc` Mach APIs and Windows uses Win32/PDH/WMI APIs. `gopsutil/v4` gives a single battle-tested Go abstraction for processes, disks, uptime, and network interfaces across all three OSes without maintaining hundreds of lines of `cgo` or raw `syscall` bindings.
+
+2. **How does `kill` behave differently on Linux/macOS vs Windows?**
+   On Linux and macOS (`proc_linux.go`, `proc_darwin.go`), `KillPID` sends POSIX signals (`SIGTERM`, `SIGKILL`, `SIGINT`, `SIGHUP`, `SIGSTOP`, `SIGCONT`) via `syscall.Kill`. Windows has no POSIX signal delivery, so `proc_windows.go` uses `os.FindProcess` + `Kill()` (`TerminateProcess`) and returns a clear error for Unix-only job signals (`SIGSTOP`/`SIGCONT`).
+
+3. **Why do `ps` and `kill` tests spawn a temporary helper binary instead of inspecting or killing real OS processes?**
+   System processes vary across CI images and killing arbitrary processes is destructive and flaky. Spawning a dedicated `prochelper`/`sleeper` child process gives deterministic PID, name, CPU%, and memory verification and safe termination testing on every OS.
