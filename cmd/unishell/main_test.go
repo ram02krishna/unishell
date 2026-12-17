@@ -10,6 +10,7 @@ import (
 
 	"github.com/ram02krishna/unishell/internal/builtins"
 	"github.com/ram02krishna/unishell/internal/executor"
+	"github.com/ram02krishna/unishell/internal/repl"
 )
 
 func TestRunREPL(t *testing.T) {
@@ -87,7 +88,13 @@ func TestRunREPL(t *testing.T) {
 
 			var out, errBuf bytes.Buffer
 			exec := executor.New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
-			code := runREPL(context.Background(), strings.NewReader(tc.input), &out, &errBuf, "", exec)
+			code := repl.Run(context.Background(), repl.Config{
+				Executor:   exec,
+				In:         strings.NewReader(tc.input),
+				Out:        &out,
+				Err:        &errBuf,
+				ForcePlain: true,
+			})
 
 			if code != tc.wantExitCode {
 				t.Fatalf("exit code = %d, want %d (out=%q, err=%q)", code, tc.wantExitCode, out.String(), errBuf.String())
