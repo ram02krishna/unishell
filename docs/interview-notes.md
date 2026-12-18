@@ -173,3 +173,19 @@ UniShell uses out-of-process `unishell-<name>` executables communicating via JSO
 
 3. **Why run the destructive-command detector both before and after dialect translation?**
    MacOS-specific commands (`diskutil eraseDisk`, `tmutil delete`) and `sudo rm -rf` are caught on raw input before platform resolution, while Windows `del /s /q` and PowerShell `Remove-Item -Recurse -Force` are caught both in raw dialect flags and as canonical `rm -r -f` invocations on protected roots or home paths.
+
+
+## Week 11 — Benchmarks, Profiling & Hardening
+
+### Design & Trade-offs (6 lines)
+`pprof` allocation profiling revealed that `cat`, `wc`, and `grep` allocated 2x file size per call via `os.ReadFile` + `strings.ReplaceAll` and allocated per-word/per-line slices (`strings.Fields`, `splitLines`). Switching `cat`, `wc`, and `grep` to `sync.Pool`-backed 64 KB streaming readers (`streamNormalized`, `countStreamWC`, `matchReader`) kept cross-chunk CRLF and UTF-8 handling exact while cutting benchmark allocations from 16.1 GB to 170 MB over 2 seconds and speeding up multi-stage pipelines 4.6x. Fuzzing was extended to `FuzzTranslateAndExplain` and sandboxed `FuzzParseAndExecute` (with a stripped builtin registry, `PATH=""`, and `t.TempDir()` isolation) so random inputs cannot touch host files. For linting, `.golangci.yml` excludes terminal writer `fmt.Fprint*` errors while enforcing `errcheck`, `staticcheck`, and `unused` across Linux, macOS, and Windows.
+
+### Interview Questions & Answers
+1. **Why did `wc` stay CPU-bound after streaming before we replaced `consumeByte` closures with a byte lookup table?**
+   Even after eliminating the `strings.Fields` slice allocation, calling closures per byte forced indirect state updates and extra checks on every byte. Moving the ASCII fast-path into a register-local loop with a `[256]bool` lookup table nearly doubled `wc` throughput (`307 -> 594 MB/s`) with `< 1 KB` per file.
+
+2. **How do you make an end-to-end `FuzzParseAndExecute` target safe against destructive inputs?**
+   Each fuzz iteration changes into an ephemeral `t.TempDir()`, clears `PATH`, enables `UNISHELL_SAFE_MODE=1`, caps execution with a 100 ms `context.WithTimeout`, and restricts commands to a read/text subset registry so neither external OS tools nor destructive filesystem mutations can run.
+
+3. **How do you enforce cross-chunk `\r\n -> \n` normalization when streaming files in fixed buffers?**
+   Track a `prevCR` boolean when a chunk ends with `\r`. On the next chunk's first byte, if `\n` follows, drop the carried `\r`; otherwise emit the literal `\r` first (and flush any final trailing `\r` at `io.EOF`).
