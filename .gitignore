@@ -21,6 +21,11 @@ vendor/
 .env.*
 *.pem
 *.key
+id_rsa
+id_ed25519
+id_ecdsa
+known_hosts
+unishell-*
 
 # Editor and OS files
 .DS_Store
