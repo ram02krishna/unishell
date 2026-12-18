@@ -221,9 +221,8 @@ func (catCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) int
 		}
 	}
 
-	return readInputSources(inv.Args, streams, func(_ string, data []byte) error {
-		_, err := io.WriteString(streams.Out, normalizeLines(data))
-		return err
+	return streamInputSources(inv.Args, streams, func(_ string, r io.Reader) error {
+		return streamNormalized(streams.Out, r)
 	})
 }
 
@@ -315,7 +314,7 @@ func copyPath(src, dst string, recursive bool) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
 	if err != nil {

@@ -253,7 +253,8 @@ func DetectRemoteOS(ctx context.Context, client *ssh.Client) (string, error) {
 	case <-ctx.Done():
 		_ = sess.Close()
 		return "", ctx.Err()
-	case <-done:
+	case runErr := <-done:
+		_ = runErr
 	}
 
 	raw := strings.ToLower(out.String())
@@ -350,13 +351,12 @@ func remoteLookPath(remoteOS string) func(string) (string, error) {
 func renderCanonicalForRemoteOS(inv builtins.Invocation, remoteOS string) []string {
 	switch inv.Cmd {
 	case "ls":
-		out := []string{"ls"}
+		out := make([]string, 0, 1+len(inv.Args))
+		out = append(out, "ls")
 		if remoteOS == "windows" {
-			return append([]string{"dir"}, inv.Args...)
+			out[0] = "dir"
 		}
-		for _, a := range inv.Args {
-			out = append(out, a)
-		}
+		out = append(out, inv.Args...)
 		return out
 	case "netinfo":
 		if remoteOS == "windows" {

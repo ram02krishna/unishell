@@ -696,7 +696,7 @@ func (cdCommand) Run(_ context.Context, env *Env, inv Invocation, streams IO) in
 		return 0
 	}
 	if len(inv.Args) > 1 {
-		fmt.Fprintln(streams.Err, "cd: too many arguments")
+		_, _ = fmt.Fprintln(streams.Err, "cd: too many arguments")
 		return 1
 	}
 
@@ -707,7 +707,7 @@ func (cdCommand) Run(_ context.Context, env *Env, inv Invocation, streams IO) in
 		} else {
 			homeDir, err := os.UserHomeDir()
 			if err != nil {
-				fmt.Fprintf(streams.Err, "cd: cannot determine home directory: %v\n", err)
+				_, _ = fmt.Fprintf(streams.Err, "cd: cannot determine home directory: %v\n", err)
 				return 1
 			}
 			target = homeDir
@@ -717,7 +717,7 @@ func (cdCommand) Run(_ context.Context, env *Env, inv Invocation, streams IO) in
 	}
 
 	if err := os.Chdir(target); err != nil {
-		fmt.Fprintf(streams.Err, "cd: %v\n", err)
+		_, _ = fmt.Fprintf(streams.Err, "cd: %v\n", err)
 		return 1
 	}
 
@@ -740,15 +740,15 @@ func (pwdCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) int
 		return 0
 	}
 	if len(inv.Args) > 0 {
-		fmt.Fprintln(streams.Err, "pwd: too many arguments")
+		_, _ = fmt.Fprintln(streams.Err, "pwd: too many arguments")
 		return 1
 	}
 	wd, err := os.Getwd()
 	if err != nil {
-		fmt.Fprintf(streams.Err, "pwd: %v\n", err)
+		_, _ = fmt.Fprintf(streams.Err, "pwd: %v\n", err)
 		return 1
 	}
-	fmt.Fprintln(streams.Out, toSlash(wd))
+	_, _ = fmt.Fprintln(streams.Out, toSlash(wd))
 	return 0
 }
 
@@ -764,7 +764,7 @@ func (exitCommand) Run(_ context.Context, env *Env, inv Invocation, streams IO) 
 		return 0
 	}
 	if len(inv.Args) > 1 {
-		fmt.Fprintln(streams.Err, "exit: too many arguments")
+		_, _ = fmt.Fprintln(streams.Err, "exit: too many arguments")
 		return 1
 	}
 
@@ -776,7 +776,7 @@ func (exitCommand) Run(_ context.Context, env *Env, inv Invocation, streams IO) 
 	if len(inv.Args) == 1 {
 		parsed, err := strconv.Atoi(inv.Args[0])
 		if err != nil {
-			fmt.Fprintf(streams.Err, "exit: %s: numeric argument required\n", inv.Args[0])
+			_, _ = fmt.Fprintf(streams.Err, "exit: %s: numeric argument required\n", inv.Args[0])
 			if env != nil {
 				env.RequestExit(2)
 			}
@@ -809,7 +809,7 @@ func (exportCommand) Run(_ context.Context, env *Env, inv Invocation, streams IO
 
 	if len(inv.Args) == 0 {
 		for _, entry := range env.Environ() {
-			fmt.Fprintln(streams.Out, entry)
+			_, _ = fmt.Fprintln(streams.Out, entry)
 		}
 		return 0
 	}
@@ -818,7 +818,7 @@ func (exportCommand) Run(_ context.Context, env *Env, inv Invocation, streams IO
 	for _, arg := range inv.Args {
 		key, val, hasEq := strings.Cut(arg, "=")
 		if !isValidEnvKey(key) {
-			fmt.Fprintf(streams.Err, "export: %q: not a valid identifier\n", arg)
+			_, _ = fmt.Fprintf(streams.Err, "export: %q: not a valid identifier\n", arg)
 			exitCode = 1
 			continue
 		}
@@ -841,17 +841,17 @@ func (astCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) int
 	}
 	snippet := strings.TrimSpace(strings.Join(inv.Args, " "))
 	if snippet == "" {
-		fmt.Fprintln(streams.Err, "usage: ast <shell-input>")
+		_, _ = fmt.Fprintln(streams.Err, "usage: ast <shell-input>")
 		return 1
 	}
 
 	tree, err := parser.Parse(snippet)
 	if err != nil {
-		fmt.Fprintf(streams.Err, "ast: %v\n", err)
+		_, _ = fmt.Fprintf(streams.Err, "ast: %v\n", err)
 		return 1
 	}
 
-	fmt.Fprint(streams.Out, parser.Format(tree))
+	_, _ = fmt.Fprint(streams.Out, parser.Format(tree))
 	return 0
 }
 
@@ -877,9 +877,9 @@ func (echoCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) in
 
 	out := strings.Join(args, " ")
 	if noNewline {
-		fmt.Fprint(streams.Out, out)
+		_, _ = fmt.Fprint(streams.Out, out)
 	} else {
-		fmt.Fprintln(streams.Out, out)
+		_, _ = fmt.Fprintln(streams.Out, out)
 	}
 	return 0
 }
@@ -894,7 +894,7 @@ func (clearCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) i
 		printHelp(streams.Out, "clear", "Clear the terminal screen.", nil, nil)
 		return 0
 	}
-	fmt.Fprint(streams.Out, "\033[2J\033[H")
+	_, _ = fmt.Fprint(streams.Out, "\033[2J\033[H")
 	return 0
 }
 
@@ -910,21 +910,21 @@ func (dialectCommand) Run(_ context.Context, env *Env, inv Invocation, streams I
 		return 0
 	}
 	if len(inv.Args) == 0 {
-		fmt.Fprintf(streams.Out, "dialect: %s\n", env.RawDialect())
+		_, _ = fmt.Fprintf(streams.Out, "dialect: %s\n", env.RawDialect())
 		return 0
 	}
 	if len(inv.Args) > 1 {
-		fmt.Fprintln(streams.Err, "dialect: too many arguments")
+		_, _ = fmt.Fprintln(streams.Err, "dialect: too many arguments")
 		return 2
 	}
 	arg := strings.ToLower(strings.TrimSpace(inv.Args[0]))
 	switch arg {
 	case "bash", "mac", "cmd", "powershell", "auto":
 		env.SetDialect(arg)
-		fmt.Fprintf(streams.Out, "dialect: %s\n", env.RawDialect())
+		_, _ = fmt.Fprintf(streams.Out, "dialect: %s\n", env.RawDialect())
 		return 0
 	default:
-		fmt.Fprintf(streams.Err, "dialect: unknown dialect %q (expected bash, mac, cmd, powershell, or auto)\n", inv.Args[0])
+		_, _ = fmt.Fprintf(streams.Err, "dialect: unknown dialect %q (expected bash, mac, cmd, powershell, or auto)\n", inv.Args[0])
 		return 2
 	}
 }

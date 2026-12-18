@@ -1,12 +1,145 @@
 package builtins
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
+
+const streamBufSize = 64 * 1024
+
+var chunkPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, streamBufSize)
+		return &b
+	},
+}
+
+func acquireChunkBuf() *[]byte {
+	return chunkPool.Get().(*[]byte)
+}
+
+func releaseChunkBuf(bp *[]byte) {
+	chunkPool.Put(bp)
+}
+
+// streamNormalized copies r to w while replacing "\r\n" with "\n" across
+// arbitrary chunk boundaries without buffering entire files in memory.
+func streamNormalized(w io.Writer, r io.Reader) error {
+	inPtr := acquireChunkBuf()
+	defer releaseChunkBuf(inPtr)
+	outPtr := acquireChunkBuf()
+	defer releaseChunkBuf(outPtr)
+
+	buf := *inPtr
+	out := *outPtr
+	prevCR := false
+
+	for {
+		n, readErr := r.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if prevCR {
+				if chunk[0] == '\n' {
+					// Previous trailing '\r' followed by '\n': drop '\r'.
+					if _, err := w.Write([]byte{'\n'}); err != nil {
+						return err
+					}
+					chunk = chunk[1:]
+				} else {
+					if _, err := w.Write([]byte{'\r'}); err != nil {
+						return err
+					}
+				}
+				prevCR = false
+			}
+
+			if len(chunk) > 0 {
+				if chunk[len(chunk)-1] == '\r' {
+					prevCR = true
+					chunk = chunk[:len(chunk)-1]
+				}
+				if len(chunk) > 0 {
+					if bytes.IndexByte(chunk, '\r') < 0 {
+						if _, err := w.Write(chunk); err != nil {
+							return err
+						}
+					} else {
+						out = out[:0]
+						for i := 0; i < len(chunk); i++ {
+							if chunk[i] == '\r' && i+1 < len(chunk) && chunk[i+1] == '\n' {
+								continue
+							}
+							out = append(out, chunk[i])
+						}
+						if len(out) > 0 {
+							if _, err := w.Write(out); err != nil {
+								return err
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+
+	if prevCR {
+		if _, err := w.Write([]byte{'\r'}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// streamInputSources invokes fn with an opened io.Reader for each path (or
+// streams.In when paths is empty or "-"), avoiding full-file allocations.
+func streamInputSources(paths []string, streams IO, fn func(name string, r io.Reader) error) int {
+	if len(paths) == 0 {
+		if err := fn("", streams.In); err != nil {
+			fmt.Fprintf(streams.Err, "%v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	exitCode := 0
+	for _, p := range paths {
+		if p == "-" {
+			if err := fn("-", streams.In); err != nil {
+				fmt.Fprintf(streams.Err, "-: %v\n", err)
+				exitCode = 1
+			}
+			continue
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			fmt.Fprintf(streams.Err, "%s: %v\n", toSlash(p), err)
+			exitCode = 1
+			continue
+		}
+		callErr := fn(p, f)
+		closeErr := f.Close()
+		if callErr != nil {
+			fmt.Fprintf(streams.Err, "%s: %v\n", toSlash(p), callErr)
+			exitCode = 1
+		} else if closeErr != nil {
+			fmt.Fprintf(streams.Err, "%s: %v\n", toSlash(p), closeErr)
+			exitCode = 1
+		}
+	}
+	return exitCode
+}
 
 func wantsHelp(args []string) bool {
 	for _, a := range args {

@@ -109,3 +109,54 @@ func TestRunREPL(t *testing.T) {
 		})
 	}
 }
+
+func TestCLIModesAndErrors(t *testing.T) {
+	t.Run("--explain mode succeeds and fails cleanly", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		code := runCLI(context.Background(), []string{"--explain", "dir", "/a"}, "", "", strings.NewReader(""), &out, &errBuf, true)
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("--explain code=%d stderr=%q", code, errBuf.String())
+		}
+		if !strings.Contains(out.String(), "ls -a") {
+			t.Fatalf("--explain output = %q, want 'ls -a'", out.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		code = runCLI(context.Background(), []string{"--explain"}, "", "", strings.NewReader(""), &out, &errBuf, true)
+		if code != 2 || errBuf.Len() == 0 {
+			t.Fatalf("--explain with no args code=%d stderr=%q", code, errBuf.String())
+		}
+	})
+
+	t.Run("missing script and broken script report clean exit codes", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		code := runCLI(context.Background(), []string{filepath.Join(t.TempDir(), "missing.ush")}, "", "", strings.NewReader(""), &out, &errBuf, true)
+		if code != 127 || !strings.Contains(errBuf.String(), "unishell:") {
+			t.Fatalf("missing script code=%d stderr=%q", code, errBuf.String())
+		}
+
+		badScript := filepath.Join(t.TempDir(), "bad.ush")
+		if err := os.WriteFile(badScript, []byte("if true; then\n  echo oops\n"), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		out.Reset()
+		errBuf.Reset()
+		code = runCLI(context.Background(), []string{badScript}, "", "", strings.NewReader(""), &out, &errBuf, true)
+		if code != 2 || !strings.Contains(errBuf.String(), "expected 'fi'") {
+			t.Fatalf("bad script code=%d stderr=%q", code, errBuf.String())
+		}
+	})
+
+	t.Run("broken .unishrc prints rc error without aborting REPL", func(t *testing.T) {
+		homeDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(homeDir, ".unishrc"), []byte("if true; then\n"), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		var out, errBuf bytes.Buffer
+		code := runCLI(context.Background(), nil, homeDir, "", strings.NewReader("echo alive\n"), &out, &errBuf, true)
+		if code != 0 || !strings.Contains(errBuf.String(), "rc error") || !strings.Contains(out.String(), "alive") {
+			t.Fatalf("code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	})
+}

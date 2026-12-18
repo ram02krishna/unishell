@@ -62,4 +62,22 @@ func TestJobTableLifecycle(t *testing.T) {
 	if _, ok := tbl.Latest(); ok {
 		t.Fatal("expected no latest job after removing all")
 	}
+
+	j4 := tbl.Add("sleep 2", 0, 0, StateRunning, make(chan struct{}), osJobData{})
+	pid, pgid := tbl.SetPID(j4.ID, 505, 505)
+	if pid != 505 || pgid != 505 {
+		t.Fatalf("SetPID = (%d, %d), want (505, 505)", pid, pgid)
+	}
+	if pid2, pgid2 := tbl.SetPID(j4.ID, 606, 606); pid2 != 505 || pgid2 != 505 {
+		t.Fatalf("SetPID overwrite check = (%d, %d), want (505, 505)", pid2, pgid2)
+	}
+	if snap, ok := tbl.GetSnapshot(j4.ID); !ok || snap.PID != 505 || snap.PGID != 505 {
+		t.Fatalf("GetSnapshot = (%+v, %t), want PID/PGID 505", snap, ok)
+	}
+	if _, err := tbl.Get(j4.ID); !err {
+		t.Fatal("Get(j4.ID) should return true")
+	}
+	ReapChildren(tbl)
+	CloseOSData(osJobData{})
+	tbl.KillAll()
 }
