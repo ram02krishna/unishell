@@ -1,9 +1,10 @@
-// Command unishell starts the interactive UniShell REPL.
+// Command unishell starts the interactive UniShell REPL or runs a .ush script file.
 package main
 
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"sync"
@@ -36,27 +37,42 @@ func (f *fgCancelState) Cancel() {
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "--explain" {
-		out, err := translate.Explain(os.Args[2:], runtime.GOOS)
+	os.Exit(runCLI(context.Background(), os.Args[1:], "", os.Getenv("UNISHELL_RC"), os.Stdin, os.Stdout, os.Stderr, false))
+}
+
+func runCLI(ctx context.Context, args []string, homeDir, rcPath string, in io.Reader, out, errOut io.Writer, forcePlain bool) int {
+	if len(args) > 0 && args[0] == "--explain" {
+		text, err := translate.Explain(args[1:], runtime.GOOS)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(2)
+			fmt.Fprintln(errOut, err)
+			return 2
 		}
-		fmt.Print(out)
-		os.Exit(0)
+		fmt.Fprint(out, text)
+		return 0
 	}
 
 	fg := &fgCancelState{}
 	jobs.ConfigureShellSignals(fg.Cancel)
 
 	exec := executor.New(builtins.NewDefaultRegistry(), builtins.NewEnvFromOS())
-	code := repl.Run(context.Background(), repl.Config{
+	defer exec.Env.Jobs().KillAll()
+
+	streams := builtins.IO{In: in, Out: out, Err: errOut}
+
+	if len(args) > 0 {
+		return executor.RunScriptFile(ctx, exec, args[0], args[1:], streams)
+	}
+
+	if _, rcErr := executor.LoadStartupRC(ctx, exec, homeDir, rcPath, streams); rcErr != nil {
+		fmt.Fprintf(errOut, "unishell: rc error: %v\n", rcErr)
+	}
+
+	return repl.Run(ctx, repl.Config{
 		Executor:           exec,
-		In:                 os.Stdin,
-		Out:                os.Stdout,
-		Err:                os.Stderr,
+		In:                 in,
+		Out:                out,
+		Err:                errOut,
+		ForcePlain:         forcePlain,
 		OnForegroundCancel: fg.Set,
 	})
-	exec.Env.Jobs().KillAll()
-	os.Exit(code)
 }

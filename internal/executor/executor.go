@@ -85,6 +85,9 @@ func (e *Executor) Execute(ctx context.Context, list *parser.List, streams built
 		if exitCode, requested := e.Env.ExitStatus(); requested {
 			return exitCode
 		}
+		if retCode, returned := e.Env.ReturnStatus(); returned && e.Env.FuncDepth() > 0 {
+			return retCode
+		}
 
 		if item.Background {
 			code = e.startBackground(item.Cmd, streams)
@@ -95,6 +98,9 @@ func (e *Executor) Execute(ctx context.Context, list *parser.List, streams built
 
 		if exitCode, requested := e.Env.ExitStatus(); requested {
 			return exitCode
+		}
+		if retCode, returned := e.Env.ReturnStatus(); returned && e.Env.FuncDepth() > 0 {
+			return retCode
 		}
 	}
 	return code
@@ -153,6 +159,9 @@ func (e *Executor) execAndOr(ctx context.Context, ao *parser.AndOr, streams buil
 			return contextExitCode(ctx.Err())
 		}
 		if _, requested := e.Env.ExitStatus(); requested {
+			return code
+		}
+		if _, returned := e.Env.ReturnStatus(); returned && e.Env.FuncDepth() > 0 {
 			return code
 		}
 
@@ -230,7 +239,11 @@ func (e *Executor) execPipeline(ctx context.Context, p *parser.Pipeline, streams
 			if idx == 0 {
 				stageStarted = started
 			}
-			codes[idx] = e.execSimple(ctx, cmd, sio, own, bgJob, stageStarted)
+			stageExec := &Executor{
+				Registry: e.Registry,
+				Env:      e.Env.Clone(),
+			}
+			codes[idx] = stageExec.execSimple(ctx, cmd, sio, own, bgJob, stageStarted)
 		}(i, p.Commands[i], stageIO, owned)
 	}
 
@@ -259,14 +272,6 @@ func (e *Executor) execSimple(ctx context.Context, cmd *parser.Simple, baseIO bu
 		return 0
 	}
 
-	args, err := e.expandArgs(ctx, cmd.Args, baseIO.Err)
-	if err != nil {
-		closeOwned()
-		started.Notify()
-		fmt.Fprintf(baseIO.Err, "unishell: %v\n", err)
-		return 1
-	}
-
 	resolvedIO, hasOutErrRedir, cleanupRedirs, err := e.applyRedirs(ctx, cmd.Redirs, baseIO)
 	if err != nil {
 		closeOwned()
@@ -275,6 +280,28 @@ func (e *Executor) execSimple(ctx context.Context, cmd *parser.Simple, baseIO bu
 		return 1
 	}
 	defer cleanupRedirs()
+
+	if cmd.Compound != nil {
+		defer closeOwned()
+		started.Notify()
+		return e.execCompound(ctx, cmd.Compound, resolvedIO)
+	}
+
+	cmdWords := e.expandLeadingAlias(cmd.Args)
+
+	if handled, code := e.tryPureAssignments(ctx, cmdWords, resolvedIO.Err); handled {
+		closeOwned()
+		started.Notify()
+		return code
+	}
+
+	args, err := e.expandArgs(ctx, cmdWords, resolvedIO.Err)
+	if err != nil {
+		closeOwned()
+		started.Notify()
+		fmt.Fprintf(resolvedIO.Err, "unishell: %v\n", err)
+		return 1
+	}
 
 	if len(args) == 0 {
 		closeOwned()
@@ -318,6 +345,12 @@ func (e *Executor) execSimple(ctx context.Context, cmd *parser.Simple, baseIO bu
 		started.Notify()
 		fmt.Fprintf(resolvedIO.Err, "unishell: %v\n", transErr)
 		return 2
+	}
+
+	if fnBody, ok := e.Env.GetFunc(inv.Cmd); ok {
+		defer closeOwned()
+		started.Notify()
+		return e.execFunction(ctx, fnBody, inv.Args, resolvedIO)
 	}
 
 	if builtin, ok := e.Registry.Lookup(inv.Cmd); ok {
@@ -519,6 +552,10 @@ func summarizeAndOr(ao *parser.AndOr) string {
 	}
 	var stages []string
 	for _, c := range ao.First.Commands {
+		if c.Compound != nil {
+			stages = append(stages, summarizeCompound(c.Compound))
+			continue
+		}
 		var words []string
 		for _, a := range c.Args {
 			words = append(words, a.Raw)

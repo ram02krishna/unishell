@@ -48,6 +48,25 @@ func (e *Executor) expandRedirTarget(ctx context.Context, w parser.Word, errOut 
 }
 
 func (e *Executor) expandWord(ctx context.Context, w parser.Word, errOut io.Writer) ([]string, error) {
+	// "$@" expands each positional parameter as its own field without globbing,
+	// yielding zero arguments when $# == 0.
+	if len(w.Parts) == 1 && w.Parts[0].Kind == lexer.PartVar && w.Parts[0].Value == "@" {
+		pos := e.Env.PositionalArgs()
+		if len(pos) == 0 {
+			return nil, nil
+		}
+		if w.Parts[0].Quoted {
+			return pos, nil
+		}
+		var out []string
+		for _, p := range pos {
+			for _, f := range strings.Fields(p) {
+				out = append(out, expandGlobSegments([]wordSegment{{text: f, glob: true}})...)
+			}
+		}
+		return out, nil
+	}
+
 	// Pure unquoted command substitution performs field splitting on whitespace,
 	// while double-quoted "$(...)" preserves spaces as a single argument.
 	if len(w.Parts) == 1 && w.Parts[0].Kind == lexer.PartCmdSub && !w.Parts[0].Quoted {
@@ -90,12 +109,7 @@ func (e *Executor) expandWord(ctx context.Context, w parser.Word, errOut io.Writ
 			segs = append(segs, wordSegment{text: p.Value, glob: false})
 
 		case lexer.PartVar:
-			var val string
-			if p.Value == "?" {
-				val = strconv.Itoa(e.Env.LastExitCode())
-			} else {
-				val, _ = e.Env.Get(p.Value)
-			}
+			val := e.resolveVar(p.Value)
 			segs = append(segs, wordSegment{text: val, glob: !p.Quoted})
 
 		case lexer.PartCmdSub:
@@ -104,10 +118,36 @@ func (e *Executor) expandWord(ctx context.Context, w parser.Word, errOut io.Writ
 				return nil, err
 			}
 			segs = append(segs, wordSegment{text: captured, glob: !p.Quoted})
+
+		case lexer.PartArith:
+			val, err := e.evalArith(p.Value)
+			if err != nil {
+				return nil, err
+			}
+			segs = append(segs, wordSegment{text: strconv.FormatInt(val, 10), glob: false})
 		}
 	}
 
 	return expandGlobSegments(segs), nil
+}
+
+func (e *Executor) resolveVar(name string) string {
+	switch name {
+	case "?":
+		return strconv.Itoa(e.Env.LastExitCode())
+	case "#":
+		return strconv.Itoa(e.Env.ArgCount())
+	case "@":
+		return strings.Join(e.Env.PositionalArgs(), " ")
+	}
+	if len(name) >= 1 && name[0] >= '0' && name[0] <= '9' {
+		if idx, err := strconv.Atoi(name); err == nil {
+			v, _ := e.Env.GetPositional(idx)
+			return v
+		}
+	}
+	val, _ := e.Env.Get(name)
+	return val
 }
 
 func (e *Executor) evalCmdSub(ctx context.Context, script string, errOut io.Writer) (string, error) {

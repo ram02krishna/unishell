@@ -83,8 +83,20 @@ func runInteractive(ctx context.Context, cfg Config) int {
 	}
 
 	promptCfg := cfg.Prompt
-	if promptCfg.Format == "" {
+	explicitFormat := promptCfg.Format != ""
+	if !explicitFormat {
 		promptCfg = DefaultPromptConfig(true)
+	}
+	if p, ok := exec.Env.Get("UNISHELL_PROMPT"); ok && !explicitFormat && strings.TrimSpace(p) != "" {
+		promptCfg.Format = p
+	}
+	if p, ok := exec.Env.Get("UNISHELL_SECONDARY_PROMPT"); ok && promptCfg.Secondary == "...> " && p != "" {
+		promptCfg.Secondary = p
+	}
+	if c, ok := exec.Env.Get("UNISHELL_PROMPT_COLOR"); ok && !explicitFormat {
+		if c == "0" || strings.EqualFold(c, "false") {
+			promptCfg.UseColor = false
+		}
 	}
 	if promptCfg.Secondary == "" {
 		promptCfg.Secondary = "...> "
@@ -100,9 +112,18 @@ func runInteractive(ctx context.Context, cfg Config) int {
 
 	rl.Prompt.Primary(func() string {
 		wd, _ := os.Getwd()
-		return RenderPrompt(promptCfg, exec.Env.RawDialect(), wd, exec.Env.LastExitCode())
+		liveCfg := promptCfg
+		if !explicitFormat {
+			if p, ok := exec.Env.Get("UNISHELL_PROMPT"); ok && strings.TrimSpace(p) != "" {
+				liveCfg.Format = p
+			}
+		}
+		return RenderPrompt(liveCfg, exec.Env.RawDialect(), wd, exec.Env.LastExitCode())
 	})
 	rl.Prompt.Secondary(func() string {
+		if p, ok := exec.Env.Get("UNISHELL_SECONDARY_PROMPT"); ok && p != "" {
+			return p
+		}
 		return promptCfg.Secondary
 	})
 

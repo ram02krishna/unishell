@@ -117,6 +117,10 @@ func TestNeedsContinuation(t *testing.T) {
 		{name: "trailing backslash", input: `echo a \`, want: true},
 		{name: "open command substitution", input: "echo $(pwd", want: true},
 		{name: "closed command substitution", input: "echo $(pwd)", want: false},
+		{name: "open if block", input: "if true; then\n  echo hi", want: true},
+		{name: "closed if block", input: "if true; then\n  echo hi\nfi", want: false},
+		{name: "open for loop", input: "for x in a b; do\n  echo $x", want: true},
+		{name: "closed for loop", input: "for x in a b; do\n  echo $x\ndone", want: false},
 	}
 
 	for _, tc := range tests {
