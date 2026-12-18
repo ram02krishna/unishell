@@ -84,6 +84,7 @@ type Env struct {
 	funcs           map[string]*parser.List
 	aliases         map[string]string
 	dialect         string
+	safeMode        bool
 	jobs            *jobs.Table
 }
 
@@ -96,10 +97,12 @@ func NewEnv(initial map[string]string) *Env {
 	if _, ok := vars["UNISHELL_OS"]; !ok {
 		vars["UNISHELL_OS"] = runtime.GOOS
 	}
+	safe := parseSafeModeEnv(vars["UNISHELL_SAFE_MODE"])
 	return &Env{
 		vars:       vars,
 		scriptName: "unishell",
 		dialect:    DialectAuto,
+		safeMode:   safe,
 		jobs:       jobs.NewTable(),
 	}
 }
@@ -114,11 +117,22 @@ func NewEnvFromOS() *Env {
 		}
 	}
 	vars["UNISHELL_OS"] = runtime.GOOS
+	safe := parseSafeModeEnv(vars["UNISHELL_SAFE_MODE"])
 	return &Env{
 		vars:       vars,
 		scriptName: "unishell",
 		dialect:    DialectAuto,
+		safeMode:   safe,
 		jobs:       jobs.NewTable(),
+	}
+}
+
+func parseSafeModeEnv(val string) bool {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "0", "false", "off", "no":
+		return false
+	default:
+		return true
 	}
 }
 
@@ -172,6 +186,32 @@ func (e *Env) Clone() *Env {
 		funcs:        funcsCopy,
 		aliases:      aliasesCopy,
 		dialect:      e.dialect,
+		safeMode:     e.safeMode,
+	}
+}
+
+// SafeMode reports whether destructive-command confirmation is enabled.
+func (e *Env) SafeMode() bool {
+	if e == nil {
+		return true
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.safeMode
+}
+
+// SetSafeMode enables or disables destructive-command confirmation prompts.
+func (e *Env) SetSafeMode(enabled bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.safeMode = enabled
+	if e.vars == nil {
+		e.vars = make(map[string]string)
+	}
+	if enabled {
+		e.vars["UNISHELL_SAFE_MODE"] = "1"
+	} else {
+		e.vars["UNISHELL_SAFE_MODE"] = "0"
 	}
 }
 
@@ -604,6 +644,10 @@ func NewDefaultRegistry() *Registry {
 	r.Register(unaliasCommand{})
 	r.Register(trueCommand{})
 	r.Register(falseCommand{})
+
+	// Extensions & safety builtins (Week 10).
+	r.Register(safetyCommand{})
+	r.Register(pluginsCommand{})
 
 	return r
 }
