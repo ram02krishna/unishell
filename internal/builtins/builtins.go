@@ -56,37 +56,70 @@ type Invocation struct {
 	Flags map[string]string
 }
 
+// savedVar remembers a variable's previous state before a local declaration
+// so PopScope can restore outer bindings when a function returns.
+type savedVar struct {
+	val string
+	set bool
+}
+
+type localFrame struct {
+	saved map[string]savedVar
+}
+
 // Env stores shell environment variables and session state in a concurrency-safe
 // container so concurrent pipeline stages can run safely under -race.
 type Env struct {
-	mu            sync.RWMutex
-	vars          map[string]string
-	lastExitCode  int
-	exitRequested bool
-	exitCode      int
-	dialect       string
-	jobs          *jobs.Table
+	mu              sync.RWMutex
+	vars            map[string]string
+	lastExitCode    int
+	exitRequested   bool
+	exitCode        int
+	returnRequested bool
+	returnCode      int
+	funcDepth       int
+	localFrames     []localFrame
+	scriptName      string
+	posArgs         []string
+	funcs           map[string]*parser.List
+	aliases         map[string]string
+	dialect         string
+	jobs            *jobs.Table
 }
 
 // NewEnv creates an Env initialized with a copy of initial variables.
 func NewEnv(initial map[string]string) *Env {
-	vars := make(map[string]string, len(initial))
+	vars := make(map[string]string, len(initial)+1)
 	for k, v := range initial {
 		vars[k] = v
 	}
-	return &Env{vars: vars, dialect: DialectAuto, jobs: jobs.NewTable()}
+	if _, ok := vars["UNISHELL_OS"]; !ok {
+		vars["UNISHELL_OS"] = runtime.GOOS
+	}
+	return &Env{
+		vars:       vars,
+		scriptName: "unishell",
+		dialect:    DialectAuto,
+		jobs:       jobs.NewTable(),
+	}
 }
 
 // NewEnvFromOS creates an Env populated from os.Environ().
 func NewEnvFromOS() *Env {
 	raw := os.Environ()
-	vars := make(map[string]string, len(raw))
+	vars := make(map[string]string, len(raw)+1)
 	for _, entry := range raw {
 		if k, v, ok := strings.Cut(entry, "="); ok {
 			vars[k] = v
 		}
 	}
-	return &Env{vars: vars, dialect: DialectAuto, jobs: jobs.NewTable()}
+	vars["UNISHELL_OS"] = runtime.GOOS
+	return &Env{
+		vars:       vars,
+		scriptName: "unishell",
+		dialect:    DialectAuto,
+		jobs:       jobs.NewTable(),
+	}
 }
 
 // Jobs returns the shell's job control table.
@@ -99,7 +132,8 @@ func (e *Env) Jobs() *jobs.Table {
 	return e.jobs
 }
 
-// Clone returns an independent copy of the environment variables, dialect, and last exit code.
+// Clone returns an independent copy of the environment variables, dialect,
+// functions, aliases, positional args, and last exit code.
 func (e *Env) Clone() *Env {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -108,9 +142,35 @@ func (e *Env) Clone() *Env {
 	for k, v := range e.vars {
 		vars[k] = v
 	}
+	var posCopy []string
+	if len(e.posArgs) > 0 {
+		posCopy = append([]string(nil), e.posArgs...)
+	}
+	var funcsCopy map[string]*parser.List
+	if len(e.funcs) > 0 {
+		funcsCopy = make(map[string]*parser.List, len(e.funcs))
+		for k, v := range e.funcs {
+			funcsCopy[k] = v
+		}
+	}
+	var aliasesCopy map[string]string
+	if len(e.aliases) > 0 {
+		aliasesCopy = make(map[string]string, len(e.aliases))
+		for k, v := range e.aliases {
+			aliasesCopy[k] = v
+		}
+	}
+	script := e.scriptName
+	if script == "" {
+		script = "unishell"
+	}
 	return &Env{
 		vars:         vars,
 		lastExitCode: e.lastExitCode,
+		scriptName:   script,
+		posArgs:      posCopy,
+		funcs:        funcsCopy,
+		aliases:      aliasesCopy,
 		dialect:      e.dialect,
 	}
 }
@@ -235,6 +295,237 @@ func (e *Env) ExitStatus() (int, bool) {
 	return e.exitCode, e.exitRequested
 }
 
+// PushScope begins a new function scope so local variables and return calls
+// remain isolated from outer callers.
+func (e *Env) PushScope() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.funcDepth++
+	e.localFrames = append(e.localFrames, localFrame{
+		saved: make(map[string]savedVar),
+	})
+}
+
+// PopScope ends the active function scope and restores any shadowed variables.
+func (e *Env) PopScope() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.funcDepth > 0 {
+		e.funcDepth--
+	}
+	if len(e.localFrames) > 0 {
+		top := e.localFrames[len(e.localFrames)-1]
+		e.localFrames = e.localFrames[:len(e.localFrames)-1]
+		for k, prev := range top.saved {
+			if prev.set {
+				if e.vars == nil {
+					e.vars = make(map[string]string)
+				}
+				e.vars[k] = prev.val
+			} else {
+				delete(e.vars, k)
+			}
+		}
+	}
+	e.returnRequested = false
+	e.returnCode = 0
+}
+
+// FuncDepth reports the current function call nesting depth.
+func (e *Env) FuncDepth() int {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.funcDepth
+}
+
+// DeclareLocal binds a variable inside the innermost function scope.
+// It returns false when called outside a function.
+func (e *Env) DeclareLocal(key, val string, hasVal bool) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.funcDepth == 0 || len(e.localFrames) == 0 {
+		return false
+	}
+	if e.vars == nil {
+		e.vars = make(map[string]string)
+	}
+	top := &e.localFrames[len(e.localFrames)-1]
+	if _, already := top.saved[key]; !already {
+		oldVal, wasSet := e.vars[key]
+		top.saved[key] = savedVar{val: oldVal, set: wasSet}
+	}
+	if hasVal {
+		e.vars[key] = val
+	} else {
+		delete(e.vars, key)
+	}
+	return true
+}
+
+// RequestReturn asks the innermost executing shell function to return code.
+// It returns false if not currently inside a function.
+func (e *Env) RequestReturn(code int) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.funcDepth == 0 {
+		return false
+	}
+	e.returnRequested = true
+	e.returnCode = code
+	return true
+}
+
+// ReturnStatus reports whether the current function requested return.
+func (e *Env) ReturnStatus() (int, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.returnCode, e.returnRequested
+}
+
+// SetScriptName configures $0 for the active shell or script invocation.
+func (e *Env) SetScriptName(name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.scriptName = name
+}
+
+// ScriptName returns the current $0 value.
+func (e *Env) ScriptName() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.scriptName == "" {
+		return "unishell"
+	}
+	return e.scriptName
+}
+
+// PushPositional temporarily replaces $1..$N positional arguments and returns
+// a callback that restores the prior arguments.
+func (e *Env) PushPositional(args []string) func() {
+	e.mu.Lock()
+	prev := append([]string(nil), e.posArgs...)
+	e.posArgs = append([]string(nil), args...)
+	e.mu.Unlock()
+	return func() {
+		e.mu.Lock()
+		e.posArgs = prev
+		e.mu.Unlock()
+	}
+}
+
+// GetPositional returns positional parameter $idx (0 is script name, 1+ are args).
+func (e *Env) GetPositional(idx int) (string, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if idx == 0 {
+		if e.scriptName == "" {
+			return "unishell", true
+		}
+		return e.scriptName, true
+	}
+	if idx < 1 || idx > len(e.posArgs) {
+		return "", false
+	}
+	return e.posArgs[idx-1], true
+}
+
+// PositionalArgs returns a copy of $1..$N.
+func (e *Env) PositionalArgs() []string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return append([]string(nil), e.posArgs...)
+}
+
+// ArgCount returns the number of positional arguments ($#).
+func (e *Env) ArgCount() int {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return len(e.posArgs)
+}
+
+// SetFunc registers or replaces a shell function definition in this Env.
+func (e *Env) SetFunc(name string, body *parser.List) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.funcs == nil {
+		e.funcs = make(map[string]*parser.List)
+	}
+	e.funcs[name] = body
+}
+
+// GetFunc retrieves a defined shell function body by name.
+func (e *Env) GetFunc(name string) (*parser.List, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.funcs == nil {
+		return nil, false
+	}
+	body, ok := e.funcs[name]
+	return body, ok
+}
+
+// FuncNames returns sorted names of all defined shell functions.
+func (e *Env) FuncNames() []string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	names := make([]string, 0, len(e.funcs))
+	for k := range e.funcs {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// SetAlias defines or updates an alias mapping.
+func (e *Env) SetAlias(name, val string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.aliases == nil {
+		e.aliases = make(map[string]string)
+	}
+	e.aliases[name] = val
+}
+
+// GetAlias looks up an alias value by name.
+func (e *Env) GetAlias(name string) (string, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.aliases == nil {
+		return "", false
+	}
+	v, ok := e.aliases[name]
+	return v, ok
+}
+
+// Unalias removes an alias (or all aliases when all is true).
+func (e *Env) Unalias(name string, all bool) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if all {
+		e.aliases = nil
+		return true
+	}
+	if e.aliases == nil {
+		return false
+	}
+	if _, ok := e.aliases[name]; !ok {
+		return false
+	}
+	delete(e.aliases, name)
+	return true
+}
+
+// Aliases returns a shallow copy of all configured aliases.
+func (e *Env) Aliases() map[string]string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make(map[string]string, len(e.aliases))
+	for k, v := range e.aliases {
+		out[k] = v
+	}
+	return out
+}
+
 // Command is implemented by every native UniShell builtin.
 type Command interface {
 	Name() string
@@ -303,6 +594,16 @@ func NewDefaultRegistry() *Registry {
 	r.Register(jobsCommand{})
 	r.Register(fgCommand{})
 	r.Register(bgCommand{})
+
+	// Scripting builtins (Week 9).
+	r.Register(testCommand{})
+	r.Register(bracketCommand{})
+	r.Register(localCommand{})
+	r.Register(returnCommand{})
+	r.Register(aliasCommand{})
+	r.Register(unaliasCommand{})
+	r.Register(trueCommand{})
+	r.Register(falseCommand{})
 
 	return r
 }

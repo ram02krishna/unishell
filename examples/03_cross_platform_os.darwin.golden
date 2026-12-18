@@ -1,0 +1,5 @@
+count=2
+platform=darwin:macos
+first=alpha second=beta gamma
+param=alpha
+param=beta gamma

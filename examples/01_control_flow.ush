@@ -1,0 +1,23 @@
+#!/usr/bin/env unishell
+# Demonstrates if/elif/else/fi, for loops, while loops, and integer comparisons.
+
+mode="beta"
+if [ "$mode" = "alpha" ]; then
+  echo "branch=alpha"
+elif [ "$mode" = "beta" ]; then
+  echo "branch=beta"
+else
+  echo "branch=other"
+fi
+
+for item in red green blue; do
+  if [ "$item" != "green" ]; then
+    echo "color=$item"
+  fi
+done
+
+count=1
+while [ $count -le 3 ]; do
+  echo "tick=$count"
+  count=$((count + 1))
+done

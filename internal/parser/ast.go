@@ -35,13 +35,81 @@ type Redir struct {
 	Column int
 }
 
-// Simple represents a single command invocation with arguments and redirections.
+// Simple represents a simple command or compound control-flow command
+// optionally wrapped with redirections.
 type Simple struct {
-	Args   []Word
-	Redirs []Redir
+	Args     []Word
+	Redirs   []Redir
+	Compound CompoundNode
+	Line     int
+	Column   int
+}
+
+// CompoundNode marks compound shell AST constructs stored on Simple.Compound.
+type CompoundNode interface {
+	isCompoundNode()
+}
+
+// ElifBranch represents one `elif <cond>; then <body>` branch in an IfClause.
+type ElifBranch struct {
+	Cond   *List
+	Body   *List
 	Line   int
 	Column int
 }
+
+// IfClause represents `if ...; then ... [elif ...; then ...] [else ...] fi`.
+type IfClause struct {
+	Cond   *List
+	Then   *List
+	Elifs  []ElifBranch
+	Else   *List
+	Line   int
+	Column int
+}
+
+func (*IfClause) isCompoundNode() {}
+
+// ForClause represents `for VAR [in WORDS...]; do BODY; done`.
+type ForClause struct {
+	Var    string
+	HasIn  bool
+	Items  []Word
+	Body   *List
+	Line   int
+	Column int
+}
+
+func (*ForClause) isCompoundNode() {}
+
+// WhileClause represents `while COND; do BODY; done`.
+type WhileClause struct {
+	Cond   *List
+	Body   *List
+	Line   int
+	Column int
+}
+
+func (*WhileClause) isCompoundNode() {}
+
+// FuncDef represents `name() { BODY; }` or `function name { BODY; }`.
+type FuncDef struct {
+	Name   string
+	Body   *List
+	Line   int
+	Column int
+}
+
+func (*FuncDef) isCompoundNode() {}
+
+// BraceGroup represents `{ BODY; }`.
+type BraceGroup struct {
+	Body   *List
+	Line   int
+	Column int
+}
+
+func (*BraceGroup) isCompoundNode() {}
 
 // Pipeline represents one or more Simple commands connected by pipes (|).
 type Pipeline struct {
@@ -119,6 +187,18 @@ func formatSimple(b *strings.Builder, s *Simple, indent string, idx int) {
 	if s == nil {
 		return
 	}
+	if s.Compound != nil {
+		fmt.Fprintf(b, "%sCompound[%d] (line %d, col %d)\n", indent, idx, s.Line, s.Column)
+		formatCompound(b, s.Compound, indent+"  ")
+		for _, r := range s.Redirs {
+			if r.Op == "2>&1" {
+				fmt.Fprintf(b, "%s  Redir(%s)\n", indent, r.Op)
+				continue
+			}
+			fmt.Fprintf(b, "%s  Redir(%s): %s\n", indent, r.Op, formatWord(r.Target))
+		}
+		return
+	}
 	fmt.Fprintf(b, "%sSimple[%d] (line %d, col %d)\n", indent, idx, s.Line, s.Column)
 	for _, arg := range s.Args {
 		fmt.Fprintf(b, "%s  Arg: %s\n", indent, formatWord(arg))
@@ -129,6 +209,56 @@ func formatSimple(b *strings.Builder, s *Simple, indent string, idx int) {
 			continue
 		}
 		fmt.Fprintf(b, "%s  Redir(%s): %s\n", indent, r.Op, formatWord(r.Target))
+	}
+}
+
+func formatCompound(b *strings.Builder, node CompoundNode, indent string) {
+	switch c := node.(type) {
+	case *IfClause:
+		fmt.Fprintf(b, "%sIf\n", indent)
+		fmt.Fprintf(b, "%s  Cond:\n", indent)
+		formatNestedList(b, c.Cond, indent+"    ")
+		fmt.Fprintf(b, "%s  Then:\n", indent)
+		formatNestedList(b, c.Then, indent+"    ")
+		for i, el := range c.Elifs {
+			fmt.Fprintf(b, "%s  Elif[%d]:\n", indent, i)
+			formatNestedList(b, el.Cond, indent+"    ")
+			formatNestedList(b, el.Body, indent+"    ")
+		}
+		if c.Else != nil {
+			fmt.Fprintf(b, "%s  Else:\n", indent)
+			formatNestedList(b, c.Else, indent+"    ")
+		}
+	case *ForClause:
+		fmt.Fprintf(b, "%sFor var=%s (hasIn=%t, items=%d)\n", indent, c.Var, c.HasIn, len(c.Items))
+		formatNestedList(b, c.Body, indent+"  ")
+	case *WhileClause:
+		fmt.Fprintf(b, "%sWhile\n", indent)
+		fmt.Fprintf(b, "%s  Cond:\n", indent)
+		formatNestedList(b, c.Cond, indent+"    ")
+		fmt.Fprintf(b, "%s  Body:\n", indent)
+		formatNestedList(b, c.Body, indent+"    ")
+	case *FuncDef:
+		fmt.Fprintf(b, "%sFuncDef %s()\n", indent, c.Name)
+		formatNestedList(b, c.Body, indent+"  ")
+	case *BraceGroup:
+		fmt.Fprintf(b, "%sBraceGroup\n", indent)
+		formatNestedList(b, c.Body, indent+"  ")
+	}
+}
+
+func formatNestedList(b *strings.Builder, list *List, indent string) {
+	if list == nil || len(list.Items) == 0 {
+		fmt.Fprintf(b, "%s(empty)\n", indent)
+		return
+	}
+	for i, item := range list.Items {
+		bg := ""
+		if item.Background {
+			bg = " [background]"
+		}
+		fmt.Fprintf(b, "%sItem[%d]%s\n", indent, i, bg)
+		formatAndOr(b, item.Cmd, indent+"  ")
 	}
 }
 

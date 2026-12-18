@@ -1,0 +1,5 @@
+count=2
+platform=windows:win32
+first=alpha second=beta gamma
+param=alpha
+param=beta gamma

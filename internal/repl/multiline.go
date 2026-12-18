@@ -3,7 +3,8 @@ package repl
 import "strings"
 
 // NeedsContinuation reports whether input has an unclosed quote, command
-// substitution, trailing backslash escape, or trailing pipe/logical operator.
+// substitution, trailing backslash escape, trailing pipe/logical operator, or
+// an unclosed control-flow block (if/fi, for/while/done, {/}).
 func NeedsContinuation(input string) bool {
 	trimmed := strings.TrimSpace(input)
 	if trimmed == "" {
@@ -15,9 +16,58 @@ func NeedsContinuation(input string) bool {
 	escaped := false
 	cmdSubDepth := 0
 
-	// Track the last significant non-whitespace, non-comment token boundary.
+	// Track the last significant non-whitespace, non-comment token boundary
+	// as well as control-flow block nesting depth.
 	lastOp := ""
+	expectCommandPos := true
+	ifDepth := 0
+	loopDepth := 0
+	braceDepth := 0
 	var curWord strings.Builder
+
+	flushWord := func() {
+		if curWord.Len() == 0 {
+			return
+		}
+		w := curWord.String()
+		curWord.Reset()
+		lastOp = ""
+
+		if cmdSubDepth > 0 {
+			expectCommandPos = false
+			return
+		}
+
+		if expectCommandPos {
+			switch w {
+			case "if":
+				ifDepth++
+			case "fi":
+				if ifDepth > 0 {
+					ifDepth--
+				}
+			case "for", "while":
+				loopDepth++
+			case "done":
+				if loopDepth > 0 {
+					loopDepth--
+				}
+			case "{":
+				braceDepth++
+			case "}":
+				if braceDepth > 0 {
+					braceDepth--
+				}
+			}
+		}
+
+		switch w {
+		case "if", "then", "elif", "else", "do", "{":
+			expectCommandPos = true
+		default:
+			expectCommandPos = false
+		}
+	}
 
 	for i := 0; i < len(input); i++ {
 		ch := input[i]
@@ -54,10 +104,12 @@ func NeedsContinuation(input string) bool {
 			inSingle = true
 			lastOp = ""
 			curWord.Reset()
+			expectCommandPos = false
 		case '"':
 			inDouble = true
 			lastOp = ""
 			curWord.Reset()
+			expectCommandPos = false
 		case '#':
 			// Comment at token boundary runs to end of line.
 			if curWord.Len() == 0 {
@@ -70,30 +122,33 @@ func NeedsContinuation(input string) bool {
 			} else {
 				curWord.WriteByte(ch)
 			}
-		case ' ', '\t', '\r', '\n':
-			if curWord.Len() > 0 {
-				lastOp = ""
-				curWord.Reset()
-			}
+		case ' ', '\t', '\r':
+			flushWord()
+		case '\n':
+			flushWord()
+			expectCommandPos = true
 		case '|':
-			curWord.Reset()
+			flushWord()
 			if i+1 < len(input) && input[i+1] == '|' {
 				lastOp = "||"
 				i++
 			} else {
 				lastOp = "|"
 			}
+			expectCommandPos = true
 		case '&':
-			curWord.Reset()
+			flushWord()
 			if i+1 < len(input) && input[i+1] == '&' {
 				lastOp = "&&"
 				i++
 			} else {
 				lastOp = "&"
 			}
+			expectCommandPos = true
 		case ';':
-			curWord.Reset()
+			flushWord()
 			lastOp = ";"
+			expectCommandPos = true
 		case '$':
 			if i+1 < len(input) && input[i+1] == '(' {
 				cmdSubDepth++
@@ -113,7 +168,12 @@ func NeedsContinuation(input string) bool {
 		}
 	}
 
+	flushWord()
+
 	if inSingle || inDouble || escaped || cmdSubDepth > 0 {
+		return true
+	}
+	if ifDepth > 0 || loopDepth > 0 || braceDepth > 0 {
 		return true
 	}
 
