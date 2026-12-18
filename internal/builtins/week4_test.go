@@ -10,15 +10,6 @@ import (
 	"time"
 )
 
-func readGolden(t *testing.T, name string) string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", name))
-	if err != nil {
-		t.Fatalf("read golden %s: %v", name, err)
-	}
-	return strings.ReplaceAll(string(data), "\r\n", "\n")
-}
-
 func setupFixtureTree(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()

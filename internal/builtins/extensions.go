@@ -31,7 +31,7 @@ func (safetyCommand) Run(_ context.Context, env *Env, inv Invocation, streams IO
 		return 0
 	}
 	if len(inv.Args) > 1 {
-		fmt.Fprintln(streams.Err, "safety: too many arguments")
+		_, _ = fmt.Fprintln(streams.Err, "safety: too many arguments")
 		return 2
 	}
 	switch strings.ToLower(strings.TrimSpace(inv.Args[0])) {

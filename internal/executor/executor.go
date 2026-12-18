@@ -319,7 +319,7 @@ func (e *Executor) execSimple(ctx context.Context, cmd *parser.Simple, baseIO bu
 			fmt.Fprintf(resolvedIO.Err, "explain: %v\n", expErr)
 			return 2
 		}
-		fmt.Fprint(resolvedIO.Out, text)
+		_, _ = fmt.Fprint(resolvedIO.Out, text)
 		return 0
 	}
 
@@ -431,10 +431,10 @@ func (e *Executor) execPlugin(ctx context.Context, p plugin.Discovered, args []s
 		return 1
 	}
 	if res.Stdout != "" {
-		fmt.Fprint(streams.Out, res.Stdout)
+		_, _ = fmt.Fprint(streams.Out, res.Stdout)
 	}
 	if res.Stderr != "" {
-		fmt.Fprint(streams.Err, res.Stderr)
+		_, _ = fmt.Fprint(streams.Err, res.Stderr)
 	}
 	return res.ExitCode
 }

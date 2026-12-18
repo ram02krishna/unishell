@@ -11,12 +11,6 @@ import (
 	"github.com/ram02krishna/unishell/internal/dialect"
 )
 
-type cmdMapping struct {
-	canonical string
-	fromCmd   func(args []string) (builtins.Invocation, error)
-	fromPS    func(args []string) (builtins.Invocation, error)
-}
-
 var cmdDispatch = map[string]string{
 	"dir":      "ls",
 	"type":     "cat",

@@ -46,7 +46,7 @@ func OpenHistory(path string) (*PersistentHistory, error) {
 		}
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
