@@ -141,3 +141,19 @@ We evaluated `github.com/reeflective/readline` vs `github.com/chzyer/readline` a
 
 3. **Why decouple completion and highlighting from the terminal UI?**
    Testing raw TTY escape sequences and keystrokes requires fragile PTY harnesses, whereas decoupling `Completer.Complete` and `Highlighter.Highlight` into pure functions enables fast, deterministic unit tests across Linux, macOS, and Windows CI runners.
+
+
+## Week 9 — Scripting, Control Flow, Functions & Startup Config
+
+### Design & Trade-offs (6 lines)
+Control-flow constructs (`if/elif/else/fi`, `for`, `while`, functions, and `{ ... }`) attach to `Simple.Compound` rather than replacing `Pipeline.Commands`, preserving existing AST consumers while automatically inheriting redirection and pipeline support. Keyword recognition checks unquoted `PartLiteral` tokens only in command position, so `"fi"` or `echo done` remain literal arguments as in POSIX shells. Function scopes use a save-and-restore frame stack (`PushScope`/`PopScope`) and positional parameter stack on `Env`, keeping reads O(1) while restoring shadowed outer variables on normal exit or `return`. Integer `$((...))` and native `[` / `test` builtins ensure scripts behave identically without spawning `/bin/test` or `expr` across Linux, macOS, and Windows.
+
+### Interview Questions & Answers
+1. **Why restrict control-flow keywords (`if`, `fi`, `for`, `done`) to unquoted command positions?**
+   In POSIX shell grammar, words like `done` or `if` are ordinary string arguments in `echo done` and only act as structural delimiters when unquoted at statement boundaries. Checking `PartLiteral` at `parseCommand` / block-stop boundaries preserves exact shell quoting semantics.
+
+2. **How do `local` variables avoid mutating caller state across nested or early `return` paths?**
+   Each function entry pushes a frame storing the prior value (or unset marker) for every variable declared via `local`. `defer env.PopScope()` restores all saved bindings on unwind regardless of whether the function finished normally or exited early via `return`.
+
+3. **Why re-use `#` comment lexing for script shebangs (`#!/usr/bin/env unishell`) instead of stripping line 1?**
+   Treating line 1's `#!` as a regular comment keeps 1-based line coordinates exact in syntax error messages (`line N, column M`) without needing line-offset adjustments.

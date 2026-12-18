@@ -1,0 +1,18 @@
+#!/usr/bin/env unishell
+# Demonstrates $UNISHELL_OS branching and script positional arguments ($1..$9, $#, $@).
+
+echo "count=$#"
+if [ "$UNISHELL_OS" = "linux" ]; then
+  echo "platform=linux:unix"
+elif [ "$UNISHELL_OS" = "darwin" ]; then
+  echo "platform=darwin:macos"
+elif [ "$UNISHELL_OS" = "windows" ]; then
+  echo "platform=windows:win32"
+else
+  echo "platform=unknown:$UNISHELL_OS"
+fi
+
+echo "first=$1 second=$2"
+for item in "$@"; do
+  echo "param=$item"
+done

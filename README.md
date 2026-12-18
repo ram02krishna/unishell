@@ -10,28 +10,24 @@ Switching between Linux, macOS, and Windows shouldn't mean memorizing four sets 
 - Native Go builtins (`ls`, `cat`, `cp`, `mv`, `rm`, `grep`, `find`, `ps`, `kill`, and more) with deterministic output on every OS
 - Explicit handling of macOS BSD userland differences and macOS-only commands (see [docs/macos-commands.md](docs/macos-commands.md))
 
-## Current Status (Week 8 — Interactive Line Editor)
+## Current Status (Week 9 — Scripting & Startup Config)
 
 Implemented:
 - Project layout (`cmd/unishell` and `internal/{lexer,parser,dialect,translate,executor,builtins,proc,pty,jobs,repl,plugin}`)
-- Bash-style lexer (`internal/lexer`), recursive-descent parser (`internal/parser`) with `FuzzParse`, and AST executor (`internal/executor`)
+- Bash-style lexer (`internal/lexer`), recursive-descent parser (`internal/parser`) with `FuzzParse`, line + offending-text error reporting, and AST executor (`internal/executor`)
+- Scripting (`if/elif/else/fi`, `for ... in ... do ... done`, `while`, functions, `local`, `return`, `exit`, `[ ... ]` / `test`, `$((...))`, `alias`/`unalias`, `$UNISHELL_OS`)
+- Startup configuration (`~/.unishrc` for aliases, exports, prompt settings, and dialect) and script file execution (`unishell script.ush` with `$1..$9`, `$#`, `$@`, and `#!/usr/bin/env unishell`)
+- Golden-tested example scripts under `examples/`
 - Four-dialect detection & translation (`internal/dialect`, `internal/translate`, `internal/dialect/mac`, `explain` mode)
-- Native Go builtins (`internal/builtins`) for filesystem, text, system/process/network, and job control (`jobs`, `fg`, `bg`)
+- Native Go builtins (`internal/builtins`) for filesystem, text, system/process/network, scripting, and job control (`jobs`, `fg`, `bg`)
 - OS-isolated process/system layer (`internal/proc` via `github.com/shirou/gopsutil/v4`)
 - Cross-platform job control (`internal/jobs`) and PTY (`internal/pty` via `github.com/creack/pty` and Windows ConPTY)
-- Interactive line editor (`internal/repl` via `github.com/reeflective/readline`):
-  - Persistent history in `os.UserConfigDir()/unishell/history` with `Ctrl-R` search and consecutive-duplicate suppression
-  - Context-aware tab completion for builtins, `PATH` executables, file paths, builtin flags, and dialect-specific commands
-  - Real-time ANSI syntax highlighting (valid commands, unknown commands, strings, operators, variables, comments)
-  - Configurable prompt (`UNISHELL_PROMPT`) showing dialect, cwd, last exit code, and git branch read directly from `.git/HEAD`
-  - Multi-line continuation for open quotes, command substitutions, trailing `\`, and trailing `|`/`&&`/`||`
-  - Graceful fallback to plain line input when stdin is not a terminal
+- Interactive line editor (`internal/repl` via `github.com/reeflective/readline`) with persistent history, tab completion, syntax highlighting, configurable `.git/HEAD` prompt, multi-line continuation, and non-TTY fallback
 - Cross-platform GitHub Actions CI matrix (`ubuntu-latest` with `-race`, `macos-latest`, `windows-latest`)
 
 ## Planned Features
 
-- **Week 9**: Scripting (`if`/`for`/`while`, functions, `local`, `return`, `[ ... ]`, `~/.unishrc`, script files, `$UNISHELL_OS`)
-- **Week 6–12**: System/process commands (`ps`, `kill`), job control & PTY, interactive line editor (`v0.2.0`), scripting (`~/.unishrc`), out-of-process plugins, SSH remote mode, safety guardrails, benchmarks, and `v1.0.0` release
+- **Week 10–12**: Out-of-process JSON-RPC plugins, SSH remote mode, safety guardrails, benchmarks/hardening, and `v1.0.0` release
 
 ## Build & Test
 
@@ -43,8 +39,9 @@ go vet ./...
 go test ./...
 ```
 
-Run the shell locally:
+Run the shell locally or execute a `.ush` script:
 
 ```bash
 go run ./cmd/unishell
+go run ./cmd/unishell examples/01_control_flow.ush
 ```

@@ -1,0 +1,10 @@
+inside:inner:5:2
+status1=0
+after1:outer
+inside:inner:42:1
+status2=7
+after2:outer
+arg[1]=one
+arg[2]=two words
+arg[3]=three
+file-check=ok

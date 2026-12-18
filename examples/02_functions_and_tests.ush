@@ -1,0 +1,40 @@
+#!/usr/bin/env unishell
+# Demonstrates functions, local scope, return codes, test expressions, and positional params.
+
+greeting="outer"
+
+check_num() {
+  local greeting="inner"
+  local n="$1"
+  echo "inside:$greeting:$n:$#"
+  if [ "$n" -lt 10 ]; then
+    return 0
+  fi
+  return 7
+}
+
+function summarize_args {
+  local count=0
+  for a; do
+    count=$((count + 1))
+    echo "arg[$count]=$a"
+  done
+}
+
+check_num 5 extra
+echo "status1=$?"
+echo "after1:$greeting"
+
+check_num 42
+echo "status2=$?"
+echo "after2:$greeting"
+
+summarize_args one "two words" three
+
+work="$1"
+if [ -d "$work" ]; then
+  touch "$work/probe.txt"
+  if [ -f "$work/probe.txt" ] && [ -n "ok" ] && [ -z "" ]; then
+    echo "file-check=ok"
+  fi
+fi
