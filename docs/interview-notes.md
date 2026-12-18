@@ -157,3 +157,19 @@ Control-flow constructs (`if/elif/else/fi`, `for`, `while`, functions, and `{ ..
 
 3. **Why re-use `#` comment lexing for script shebangs (`#!/usr/bin/env unishell`) instead of stripping line 1?**
    Treating line 1's `#!` as a regular comment keeps 1-based line coordinates exact in syntax error messages (`line N, column M`) without needing line-offset adjustments.
+
+
+## Week 10 — Out-of-Process Plugins, SSH Remote Mode & Safety Guardrails
+
+### Design & Trade-offs (6 lines)
+UniShell uses out-of-process `unishell-<name>` executables communicating via JSON-RPC 2.0 over stdin/stdout instead of Go's `plugin` package, which fails on Windows and breaks on minor Go version/build-flag mismatches. Before passing `Env` to plugins, secret-like environment keys (`TOKEN`, `SECRET`, `PASSWORD`, `KEY`, `AUTH`) are stripped so credentials are never leaked over IPC. Remote mode (`internal/remote`) pairs `golang.org/x/crypto/ssh` with mandatory `knownhosts.New` verification (refusing unknown or mismatched host keys with no insecure fallback) and translates commands across dialects for the probed remote OS. Finally, the safety layer inspects both raw dialect syntax (catching `del /s /q`, `Remove-Item -Recurse -Force`, `diskutil eraseDisk`, `tmutil delete`, and `sudo rm -rf`) and canonical `Invocation` arguments so translated commands cannot bypass root/home protection.
+
+### Interview Questions & Answers
+1. **Why avoid Go's stdlib `plugin` package in favor of out-of-process JSON-RPC binaries?**
+   Go's `plugin` package does not support Windows at all and requires plugins to be compiled with the exact same Go version and dependency graph as the host. Spawning `unishell-<name>` executables with a newline-delimited JSON-RPC 2.0 protocol works identically on Linux, macOS, and Windows and supports plugins written in any language.
+
+2. **How does `remote user@host` prevent MITM attacks and keep credentials out of the repository?**
+   `internal/remote` enforces `ssh/knownhosts` validation on every connection—failing loudly if `known_hosts` is missing, the host is absent, or its key changed—and never invokes `ssh.InsecureIgnoreHostKey()`. Tests generate ephemeral Ed25519 keys inside `t.TempDir()`, and `.gitignore` blocks key/secret files from ever being committed.
+
+3. **Why run the destructive-command detector both before and after dialect translation?**
+   MacOS-specific commands (`diskutil eraseDisk`, `tmutil delete`) and `sudo rm -rf` are caught on raw input before platform resolution, while Windows `del /s /q` and PowerShell `Remove-Item -Recurse -Force` are caught both in raw dialect flags and as canonical `rm -r -f` invocations on protected roots or home paths.

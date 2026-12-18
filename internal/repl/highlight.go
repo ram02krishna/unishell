@@ -32,6 +32,7 @@ func NewDefaultCommandLookup(builtinNames, dialectNames []string) func(string) b
 		known[strings.ToLower(d)] = true
 	}
 	known["explain"] = true
+	known["remote"] = true
 	for _, kw := range []string{"if", "then", "elif", "else", "fi", "for", "in", "do", "done", "while", "function", "{", "}"} {
 		known[kw] = true
 	}

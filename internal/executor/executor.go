@@ -18,7 +18,9 @@ import (
 	"github.com/ram02krishna/unishell/internal/dialect/mac"
 	"github.com/ram02krishna/unishell/internal/jobs"
 	"github.com/ram02krishna/unishell/internal/parser"
+	"github.com/ram02krishna/unishell/internal/plugin"
 	"github.com/ram02krishna/unishell/internal/pty"
+	"github.com/ram02krishna/unishell/internal/remote"
 	"github.com/ram02krishna/unishell/internal/translate"
 )
 
@@ -321,11 +323,27 @@ func (e *Executor) execSimple(ctx context.Context, cmd *parser.Simple, baseIO bu
 		return 0
 	}
 
+	if args[0] == "remote" {
+		defer closeOwned()
+		started.Notify()
+		return e.runRemote(ctx, args[1:], resolvedIO)
+	}
+
 	rawDial, _ := dialect.Parse(e.Env.RawDialect())
 	activeDial := dialect.Resolve(rawDial, args[0], runtime.GOOS)
 
 	if activeDial == dialect.Mac {
 		if plan, ok := mac.Resolve(runtime.GOOS, args, exec.LookPath); ok {
+			if e.Env.SafeMode() {
+				if sr := DetectDestructive(args, builtins.Invocation{}, e.Env); sr.Destructive {
+					if !confirmDestructiveAction(sr, resolvedIO) {
+						closeOwned()
+						started.Notify()
+						fmt.Fprintln(resolvedIO.Err, "unishell: aborted")
+						return 1
+					}
+				}
+			}
 			if plan.Unsupported {
 				closeOwned()
 				started.Notify()
@@ -347,6 +365,17 @@ func (e *Executor) execSimple(ctx context.Context, cmd *parser.Simple, baseIO bu
 		return 2
 	}
 
+	if e.Env.SafeMode() {
+		if sr := DetectDestructive(args, inv, e.Env); sr.Destructive {
+			if !confirmDestructiveAction(sr, resolvedIO) {
+				closeOwned()
+				started.Notify()
+				fmt.Fprintln(resolvedIO.Err, "unishell: aborted")
+				return 1
+			}
+		}
+	}
+
 	if fnBody, ok := e.Env.GetFunc(inv.Cmd); ok {
 		defer closeOwned()
 		started.Notify()
@@ -359,7 +388,89 @@ func (e *Executor) execSimple(ctx context.Context, cmd *parser.Simple, baseIO bu
 		return builtin.Run(ctx, e.Env, inv, resolvedIO)
 	}
 
+	if p, ok, pErr := plugin.Lookup("", inv.Cmd); pErr != nil {
+		closeOwned()
+		started.Notify()
+		fmt.Fprintf(resolvedIO.Err, "unishell: plugin lookup error: %v\n", pErr)
+		return 1
+	} else if ok {
+		defer closeOwned()
+		started.Notify()
+		return e.execPlugin(ctx, p, inv.Args, string(rawDial), resolvedIO)
+	}
+
 	return e.runExternal(ctx, inv.Cmd, inv.Args, resolvedIO, closeOwned, len(ownedPipes) == 0 && !hasOutErrRedir, bgJob, started)
+}
+
+func (e *Executor) execPlugin(ctx context.Context, p plugin.Discovered, args []string, dial string, streams builtins.IO) int {
+	var stdinText string
+	if streams.In != nil && streams.In != os.Stdin {
+		if data, err := io.ReadAll(streams.In); err == nil {
+			stdinText = string(data)
+		}
+	}
+	cwd, _ := os.Getwd()
+	envMap := make(map[string]string)
+	for _, entry := range e.Env.Environ() {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			envMap[k] = v
+		}
+	}
+	res, err := plugin.Run(ctx, p.Path, plugin.RunRequest{
+		Args:    args,
+		Stdin:   stdinText,
+		Cwd:     cwd,
+		Dialect: dial,
+		Env:     envMap,
+	})
+	if err != nil {
+		fmt.Fprintf(streams.Err, "unishell: %v\n", err)
+		if res.ExitCode != 0 {
+			return res.ExitCode
+		}
+		return 1
+	}
+	if res.Stdout != "" {
+		fmt.Fprint(streams.Out, res.Stdout)
+	}
+	if res.Stderr != "" {
+		fmt.Fprint(streams.Err, res.Stderr)
+	}
+	return res.ExitCode
+}
+
+func (e *Executor) runRemote(ctx context.Context, args []string, streams builtins.IO) int {
+	if len(args) == 1 && args[0] == "--help" {
+		fmt.Fprintln(streams.Out, "Usage: remote [-p port] [-i identity_file] [--known-hosts path] user@host")
+		return 0
+	}
+	tgt, err := remote.ParseArgs(args)
+	if err != nil {
+		fmt.Fprintf(streams.Err, "remote: %v\n", err)
+		return 2
+	}
+	cfg := remote.Config{
+		Target: tgt,
+		Env:    e.Env,
+	}
+	if e.Env.SafeMode() {
+		cfg.ConfirmUnsafe = func(_ string, cmdLine string) bool {
+			sr := SafetyResult{Destructive: true, Reason: "remote destructive command", Command: cmdLine}
+			if !detectRemoteLineUnsafe(cmdLine, e.Env) {
+				return true
+			}
+			return confirmDestructiveAction(sr, streams)
+		}
+	}
+	return remote.RunSession(ctx, cfg, streams)
+}
+
+func detectRemoteLineUnsafe(cmdLine string, env *builtins.Env) bool {
+	fields := strings.Fields(cmdLine)
+	if len(fields) == 0 {
+		return false
+	}
+	return DetectDestructive(fields, builtins.Invocation{Cmd: fields[0], Args: fields[1:]}, env).Destructive
 }
 
 func (e *Executor) applyRedirs(ctx context.Context, redirs []parser.Redir, baseIO builtins.IO) (builtins.IO, bool, func(), error) {
