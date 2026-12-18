@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // --- head ---
@@ -103,7 +106,7 @@ func (headCommand) Run(_ context.Context, env *Env, inv Invocation, streams IO) 
 
 		for j := 0; j < limit; j++ {
 			if j == len(lines)-1 && !endsWithNL {
-				fmt.Fprint(streams.Out, lines[j])
+				_, _ = fmt.Fprint(streams.Out, lines[j])
 			} else {
 				fmt.Fprintln(streams.Out, lines[j])
 			}
@@ -217,7 +220,7 @@ func (tailCommand) Run(ctx context.Context, _ *Env, inv Invocation, streams IO) 
 
 			for j := start; j < len(lines); j++ {
 				if j == len(lines)-1 && !endsWithNL {
-					fmt.Fprint(streams.Out, lines[j])
+					_, _ = fmt.Fprint(streams.Out, lines[j])
 				} else {
 					fmt.Fprintln(streams.Out, lines[j])
 				}
@@ -266,7 +269,7 @@ func followTail(ctx context.Context, path string, offset int64, streams IO) int 
 					chunk, readErr := io.ReadAll(f)
 					if readErr == nil && len(chunk) > 0 {
 						offset += int64(len(chunk))
-						fmt.Fprint(streams.Out, normalizeLines(chunk))
+						_, _ = fmt.Fprint(streams.Out, normalizeLines(chunk))
 					}
 				}
 			}
@@ -330,12 +333,10 @@ func (wcCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) int 
 
 	var total wcCounts
 	fileCount := 0
-	code := readInputSources(files, streams, func(name string, data []byte) error {
-		norm := normalizeLines(data)
-		c := wcCounts{
-			lines: strings.Count(norm, "\n"),
-			words: len(strings.Fields(norm)),
-			bytes: len(norm),
+	code := streamInputSources(files, streams, func(name string, r io.Reader) error {
+		c, err := countStreamWC(r)
+		if err != nil {
+			return err
 		}
 		total.lines += c.lines
 		total.words += c.words
@@ -366,6 +367,141 @@ func printWCRow(out io.Writer, c wcCounts, label string, showL, showW, showC boo
 		cols = append(cols, label)
 	}
 	fmt.Fprintln(out, strings.Join(cols, " "))
+}
+
+var asciiSpaceTable = [256]bool{
+	' ':  true,
+	'\t': true,
+	'\n': true,
+	'\r': true,
+	'\v': true,
+	'\f': true,
+}
+
+// countStreamWC computes line, word, and CRLF-normalized byte counts in a single
+// streaming pass without loading entire files or allocating word slices.
+func countStreamWC(r io.Reader) (wcCounts, error) {
+	bp := acquireChunkBuf()
+	defer releaseChunkBuf(bp)
+	buf := *bp
+
+	var lines, words, byteCount int
+	inWord := false
+	prevCR := false
+	var carry [utf8.UTFMax]byte
+	carryLen := 0
+
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			i := 0
+			if prevCR {
+				if chunk[0] == '\n' {
+					lines++
+					byteCount++
+					inWord = false
+					i = 1
+				} else {
+					byteCount++
+					inWord = false
+				}
+				prevCR = false
+			}
+
+			if carryLen > 0 && i < len(chunk) {
+				for carryLen < len(carry) && i < len(chunk) {
+					carry[carryLen] = chunk[i]
+					carryLen++
+					i++
+					if utf8.FullRune(carry[:carryLen]) {
+						break
+					}
+				}
+				if utf8.FullRune(carry[:carryLen]) {
+					ru, _ := utf8.DecodeRune(carry[:carryLen])
+					byteCount += carryLen
+					if ru == '\n' {
+						lines++
+					}
+					if unicode.IsSpace(ru) {
+						inWord = false
+					} else if !inWord {
+						inWord = true
+						words++
+					}
+					carryLen = 0
+				}
+			}
+
+			for i < len(chunk) {
+				b := chunk[i]
+				if b < utf8.RuneSelf {
+					if b == '\r' {
+						if i+1 >= len(chunk) {
+							prevCR = true
+							break
+						}
+						if chunk[i+1] == '\n' {
+							// Pair '\r\n' counts as a single '\n' normalized byte.
+							lines++
+							byteCount++
+							inWord = false
+							i += 2
+							continue
+						}
+					}
+					byteCount++
+					if b == '\n' {
+						lines++
+					}
+					if asciiSpaceTable[b] {
+						inWord = false
+					} else if !inWord {
+						inWord = true
+						words++
+					}
+					i++
+					continue
+				}
+
+				// Multi-byte UTF-8 rune path (carryLen handles chunk splits cleanly).
+				if !utf8.FullRune(chunk[i:]) {
+					carryLen = copy(carry[:], chunk[i:])
+					break
+				}
+				ru, size := utf8.DecodeRune(chunk[i:])
+				byteCount += size
+				if ru == '\n' {
+					lines++
+				}
+				if unicode.IsSpace(ru) {
+					inWord = false
+				} else if !inWord {
+					inWord = true
+					words++
+				}
+				i += size
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return wcCounts{lines: lines, words: words, bytes: byteCount}, err
+		}
+	}
+
+	if prevCR {
+		byteCount++
+	}
+	if carryLen > 0 {
+		byteCount += carryLen
+		if !inWord {
+			words++
+		}
+	}
+	return wcCounts{lines: lines, words: words, bytes: byteCount}, nil
 }
 
 // --- grep ---
@@ -448,12 +584,12 @@ func (grepCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) in
 	}
 
 	if len(targets) == 0 {
-		data, readErr := io.ReadAll(streams.In)
-		if readErr != nil {
-			fmt.Fprintf(streams.Err, "grep: %v\n", readErr)
+		ok, matchErr := matchReader(streams.Out, "", streams.In, re, opts, false)
+		if matchErr != nil {
+			fmt.Fprintf(streams.Err, "grep: %v\n", matchErr)
 			return 2
 		}
-		if matchLines(streams.Out, "", data, re, opts, false) {
+		if ok {
 			return 0
 		}
 		return 1
@@ -499,13 +635,20 @@ func (grepCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) in
 	showPrefix := opts.recursive || len(files) > 1
 	matched := false
 	for _, f := range files {
-		data, readErr := os.ReadFile(f)
-		if readErr != nil {
-			fmt.Fprintf(streams.Err, "grep: %s: %v\n", toSlash(f), readErr)
+		fh, openErr := os.Open(f)
+		if openErr != nil {
+			fmt.Fprintf(streams.Err, "grep: %s: %v\n", toSlash(f), openErr)
 			hasErr = true
 			continue
 		}
-		if matchLines(streams.Out, toSlash(f), data, re, opts, showPrefix) {
+		ok, matchErr := matchReader(streams.Out, toSlash(f), fh, re, opts, showPrefix)
+		_ = fh.Close()
+		if matchErr != nil {
+			fmt.Fprintf(streams.Err, "grep: %s: %v\n", toSlash(f), matchErr)
+			hasErr = true
+			continue
+		}
+		if ok {
 			matched = true
 		}
 	}
@@ -519,29 +662,76 @@ func (grepCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) in
 	return 1
 }
 
-func matchLines(out io.Writer, label string, data []byte, re *regexp.Regexp, opts grepOpts, showPrefix bool) bool {
-	lines, _ := splitLines(string(data))
+// matchReader streams lines directly from r without loading the whole file or
+// allocating per-line strings, eliminating GC pressure on large files.
+func matchReader(out io.Writer, label string, r io.Reader, re *regexp.Regexp, opts grepOpts, showPrefix bool) (bool, error) {
+	br := bufio.NewReaderSize(r, streamBufSize)
+	bw := bufio.NewWriterSize(out, streamBufSize)
+
 	matched := false
-	for idx, line := range lines {
-		ok := re.MatchString(line)
+	lineNum := 0
+	var outScratch []byte
+
+	for {
+		line, err := br.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			var full []byte
+			full = append(full, line...)
+			for errors.Is(err, bufio.ErrBufferFull) {
+				line, err = br.ReadSlice('\n')
+				full = append(full, line...)
+			}
+			line = full
+		}
+
+		if len(line) == 0 && err == io.EOF {
+			break
+		}
+
+		hasNL := len(line) > 0 && line[len(line)-1] == '\n'
+		if hasNL {
+			line = line[:len(line)-1]
+			if len(line) > 0 && line[len(line)-1] == '\r' {
+				line = line[:len(line)-1]
+			}
+		}
+
+		lineNum++
+		ok := re.Match(line)
 		if opts.invert {
 			ok = !ok
 		}
-		if !ok {
-			continue
+		if ok {
+			matched = true
+			outScratch = outScratch[:0]
+			if showPrefix && label != "" {
+				outScratch = append(outScratch, label...)
+				outScratch = append(outScratch, ':')
+			}
+			if opts.lineNum {
+				outScratch = strconv.AppendInt(outScratch, int64(lineNum), 10)
+				outScratch = append(outScratch, ':')
+			}
+			outScratch = append(outScratch, line...)
+			outScratch = append(outScratch, '\n')
+			if _, wErr := bw.Write(outScratch); wErr != nil {
+				return matched, wErr
+			}
 		}
-		matched = true
-		var prefix strings.Builder
-		if showPrefix && label != "" {
-			prefix.WriteString(label)
-			prefix.WriteByte(':')
+
+		if err == io.EOF {
+			break
 		}
-		if opts.lineNum {
-			fmt.Fprintf(&prefix, "%d:", idx+1)
+		if err != nil {
+			_ = bw.Flush()
+			return matched, err
 		}
-		fmt.Fprintf(out, "%s%s\n", prefix.String(), line)
 	}
-	return matched
+
+	if flushErr := bw.Flush(); flushErr != nil {
+		return matched, flushErr
+	}
+	return matched, nil
 }
 
 // --- find ---
@@ -845,7 +1035,7 @@ func (uniqCommand) Run(_ context.Context, _ *Env, inv Invocation, streams IO) in
 			fmt.Fprintf(streams.Err, "uniq: %v\n", openErr)
 			return 1
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		out = f
 	}
 
